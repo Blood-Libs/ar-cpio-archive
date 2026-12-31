@@ -1,0 +1,563 @@
+/// Exhaustive tests for Linux `cpio` archives: SVR4 Newc (`070701`), SVR4 CRC (`070702`),
+/// Portable ASCII ODC (`070707`), 4-byte padding edge cases (0/1/2/3), dracut-cpio multi-NUL
+/// names, concatenated initramfs streams, directories/symlinks/device nodes, CRC validation,
+/// missing trailers, truncation, and round-trip builders.
+namespace ar_cpio_archive
+
+priv fn test_cpio_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// 1. SVR4 Newc (`070701`) — Initramfs Files, Dirs, Symlinks, Devices, Empty
+// ---------------------------------------------------------------------------
+
+test "cpio_newc_initramfs_roundtrip_all_file_types" {
+    let b: CpioBuilder = CpioBuilder.new_newc()
+
+    // Directory
+    let m_dir: CpioEntryMeta = CpioEntryMeta {
+        ino: 1u32,
+        mode: CpioModeFileType.Directory.to_mode_bits() | 0x1EDu32, // 0o040755
+        uid: 0u32,
+        gid: 0u32,
+        nlink: 2u32,
+        mtime: 1700000000u64,
+        dev_major: 0u32,
+        dev_minor: 1u32,
+        rdev_major: 0u32,
+        rdev_minor: 0u32,
+    }
+    b.append_str("bin", m_dir, [])?
+
+    // Regular executable file
+    let m_exe: CpioEntryMeta = CpioEntryMeta {
+        ino: 2u32,
+        mode: CpioModeFileType.Regular.to_mode_bits() | 0x1EDu32, // 0o100755
+        uid: 0u32,
+        gid: 0u32,
+        nlink: 1u32,
+        mtime: 1700000010u64,
+        dev_major: 8u32,
+        dev_minor: 1u32,
+        rdev_major: 0u32,
+        rdev_minor: 0u32,
+    }
+    b.append_str("bin/busybox", m_exe, "#!/bin/sh\necho ok\n")?
+
+    // Symbolic link (target stored as payload)
+    let m_sym: CpioEntryMeta = CpioEntryMeta.symlink(3u32)
+    b.append_str("bin/sh", m_sym, "busybox")?
+
+    // Character device (/dev/null: major 1, minor 3)
+    let m_chr: CpioEntryMeta = CpioEntryMeta {
+        ino: 4u32,
+        mode: CpioModeFileType.Char.to_mode_bits() | 0x1B6u32, // 0o020666
+        uid: 0u32,
+        gid: 0u32,
+        nlink: 1u32,
+        mtime: 1700000020u64,
+        dev_major: 0u32,
+        dev_minor: 5u32,
+        rdev_major: 1u32,
+        rdev_minor: 3u32,
+    }
+    b.append_str("dev/null", m_chr, [])?
+
+    // Empty regular file
+    let m_empty: CpioEntryMeta = CpioEntryMeta.file(5u32, 0x1A4u32)
+    b.append_str("etc/empty", m_empty, [])?
+
+    let raw: Vec<u8> = b.finish()?
+    // Entire Newc archive is 4-byte aligned
+    assert (raw.len() & 3u64) == 0u64
+
+    let it: CpioIter = CpioIter.new(raw.view_of())
+
+    let .Some(e1) = it.next()? else { assert false }
+    assert e1.format == .Newc
+    assert test_cpio_bytes_eq(e1.name, "bin")
+    assert e1.file_type() is .Some(.Directory)
+    assert e1.nlink == 2u32
+    assert e1.filesize == 0u64
+    assert e1.data.len() == 0u64
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_cpio_bytes_eq(e2.name, "bin/busybox")
+    assert e2.file_type() is .Some(.Regular)
+    assert e2.ino == 2u32
+    assert e2.dev_major == 8u32
+    assert e2.dev_minor == 1u32
+    assert test_cpio_bytes_eq(e2.data, "#!/bin/sh\necho ok\n")
+
+    let .Some(e3) = it.next()? else { assert false }
+    assert test_cpio_bytes_eq(e3.name, "bin/sh")
+    assert e3.file_type() is .Some(.Symlink)
+    assert test_cpio_bytes_eq(e3.data, "busybox")
+
+    let .Some(e4) = it.next()? else { assert false }
+    assert test_cpio_bytes_eq(e4.name, "dev/null")
+    assert e4.file_type() is .Some(.Char)
+    assert e4.rdev_major == 1u32
+    assert e4.rdev_minor == 3u32
+    assert e4.data.len() == 0u64
+
+    let .Some(e5) = it.next()? else { assert false }
+    assert test_cpio_bytes_eq(e5.name, "etc/empty")
+    assert e5.file_type() is .Some(.Regular)
+    assert e5.filesize == 0u64
+
+    assert it.next()? is .None
+    assert it.saw_trailer()
+}
+
+// ---------------------------------------------------------------------------
+// 2. Padding Remainders 0 / 1 / 2 / 3 on Both Names and Payloads
+// ---------------------------------------------------------------------------
+
+test "cpio_newc_all_name_and_payload_padding_remainders" {
+    let b: CpioBuilder = CpioBuilder.new_newc()
+    // Name lengths 1, 2, 3, 4 (namesize 2, 3, 4, 5 -> name_pad 0, 3, 2, 1)
+    // Payload lengths 0, 1, 2, 3, 4, 5, 6, 7, 1025, 1026, 1027, 1028
+    let names: Vec<str> = ["a", "ab", "abc", "abcd", "e", "ef", "efg", "efgh"]
+    let payloads: Vec<Vec<u8>> = []
+    let idx: u64 = 0u64
+    while idx < 8u64 {
+        let sz: u64 = if idx < 4u64 { idx } else { 1021u64 + idx }
+        let buf: Vec<u8> = Vec.with_capacity<u8>(sz)
+        let k: u64 = 0u64
+        while k < sz {
+            buf.push(((k * 31u64 + idx * 17u64) & 0xFFu64).to_u8())
+            k += 1u64
+        }
+        b.append_str(names[idx], CpioEntryMeta.file((idx + 1u64).to_u32(), 0x1A4u32), buf.view_of())?
+        payloads.push(move buf)
+        idx += 1u64
+    }
+    let archive: Vec<u8> = b.finish()?
+    let it: CpioIter = CpioIter.new(archive.view_of())
+
+    let j: u64 = 0u64
+    while j < 8u64 {
+        let .Some(ev) = it.next()? else { assert false }
+        assert test_cpio_bytes_eq(ev.name, names[j])
+        assert ev.filesize == payloads[j].len()
+        assert test_cpio_bytes_eq(ev.data, payloads[j].view_of())
+        j += 1u64
+    }
+    assert it.next()? is .None
+    assert it.saw_trailer()
+}
+
+// ---------------------------------------------------------------------------
+// 3. SVR4 CRC (`070702`) — Generation, Strict Verification, Corruption Rejection
+// ---------------------------------------------------------------------------
+
+test "cpio_crc_070702_valid_and_corrupted_checksum_rejection" {
+    let b: CpioBuilder = CpioBuilder.new_crc()
+    let payload1: str = "Linux initramfs kernel module payload!"
+    let payload2: Vec<u8> = Vec.with_capacity<u8>(2049u64)
+    let i: u64 = 0u64
+    while i < 2049u64 {
+        payload2.push(((i * 73u64 + 19u64) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    b.append_str("lib/modules/test.ko", CpioEntryMeta.file(10u32, 0x1A4u32), payload1)?
+    b.append_str("usr/share/blob.bin", CpioEntryMeta.file(11u32, 0x1A4u32), payload2.view_of())?
+    let archive: Vec<u8> = b.finish()?
+
+    // Strict reader verifies CRC automatically
+    let it: CpioIter = CpioIter.new(archive.view_of())
+    let .Some(e1) = it.next()? else { assert false }
+    assert e1.format == .Crc
+    assert e1.checksum == cpio_checksum(payload1)
+    assert test_cpio_bytes_eq(e1.data, payload1)
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert e2.format == .Crc
+    assert e2.checksum == cpio_checksum(payload2.view_of())
+    assert test_cpio_bytes_eq(e2.data, payload2.view_of())
+
+    assert it.next()? is .None
+    assert it.saw_trailer()
+
+    // Corrupt a single payload byte in entry 1 (offset 110 + 20 name+nul + 2 pad = 132)
+    let corrupted: Vec<u8> = archive.clone()
+    corrupted[135u64] = corrupted[135u64] ^ 0x01u8
+
+    // Strict reader MUST fail with CpioChecksumMismatch
+    let it_strict: CpioIter = CpioIter.new(corrupted.view_of())
+    let r_err: Result<Option<CpioEntryView>, ArchiveError> = try it_strict.next()
+    assert r_err is .Err(.CpioChecksumMismatch { .. })
+
+    // Unchecked reader (`verify_crc: false`) yields the entry with header checksum intact
+    let it_relaxed: CpioIter = CpioIter.with_crc_verify(corrupted.view_of(), false)
+    let .Some(ec) = it_relaxed.next()? else { assert false }
+    assert ec.checksum == cpio_checksum(payload1)
+    assert ec.checksum != cpio_checksum(ec.data)
+}
+
+test "cpio_checksum_wraps_32bit_cleanly" {
+    // Ensure cpio_checksum handles wrapping around u32 without trapping (and matches byte sum).
+    let chunk: Vec<u8> = Vec.filled<u8>(256u64, 0xFFu8)
+    assert cpio_checksum(chunk.view_of()) == 256u32 * 255u32
+    assert cpio_checksum([]) == 0u32
+}
+
+// ---------------------------------------------------------------------------
+// 4. Portable ASCII ODC (`070707`) — 76-byte Octal Header, Unpadded
+// ---------------------------------------------------------------------------
+
+test "cpio_odc_070707_roundtrip_and_33bit_mtime" {
+    let b: CpioBuilder = CpioBuilder.new_odc()
+    let m1: CpioEntryMeta = CpioEntryMeta {
+        ino: 42u32,
+        mode: 0x81A4u32, // 0o100644
+        uid: 1000u32,
+        gid: 1000u32,
+        nlink: 1u32,
+        mtime: 5_000_000_000u64, // > u32::MAX, exercises 11-digit octal (33-bit)
+        dev_major: 0u32,
+        dev_minor: 513u32,
+        rdev_major: 0u32,
+        rdev_minor: 0u32,
+    }
+    b.append_str("odc_odd.txt", m1, "12345")?
+
+    let m2: CpioEntryMeta = CpioEntryMeta {
+        ino: 43u32,
+        mode: 0x41EDu32, // 0o040755
+        uid: 0u32,
+        gid: 0u32,
+        nlink: 2u32,
+        mtime: 1700000000u64,
+        dev_major: 0u32,
+        dev_minor: 513u32,
+        rdev_major: 0u32,
+        rdev_minor: 7u32,
+    }
+    b.append_str("dir", m2, [])?
+
+    let m3: CpioEntryMeta = CpioEntryMeta.file(44u32, 0x180u32)
+    b.append_str("a", m3, "Z")?
+
+    let raw: Vec<u8> = b.finish()?
+    // Verify exact unpadded size:
+    // e1: 76 + 12 + 5 = 93
+    // e2: 76 + 4 + 0 = 80
+    // e3: 76 + 2 + 1 = 79
+    // trailer: 76 + 11 + 0 = 87
+    assert raw.len() == 93u64 + 80u64 + 79u64 + 87u64
+
+    let it: CpioIter = CpioIter.new(raw.view_of())
+    let .Some(e1) = it.next()? else { assert false }
+    assert e1.format == .Odc
+    assert e1.ino == 42u32
+    assert e1.mode == 0x81A4u32
+    assert e1.uid == 1000u32
+    assert e1.gid == 1000u32
+    assert e1.mtime == 5_000_000_000u64
+    assert e1.dev_minor == 513u32
+    assert test_cpio_bytes_eq(e1.name, "odc_odd.txt")
+    assert test_cpio_bytes_eq(e1.data, "12345")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert e2.format == .Odc
+    assert e2.rdev_minor == 7u32
+    assert test_cpio_bytes_eq(e2.name, "dir")
+    assert e2.data.len() == 0u64
+
+    let .Some(e3) = it.next()? else { assert false }
+    assert test_cpio_bytes_eq(e3.name, "a")
+    assert test_cpio_bytes_eq(e3.data, "Z")
+
+    assert it.next()? is .None
+    assert it.saw_trailer()
+}
+
+// ---------------------------------------------------------------------------
+// 5. Concatenated Archives & dracut-cpio Multi-NUL Padded Filenames
+// ---------------------------------------------------------------------------
+
+test "cpio_concatenated_initramfs_with_nul_archive_padding" {
+    let b1: CpioBuilder = CpioBuilder.new_newc()
+    b1.append_str("kernel/x86/microcode/GenuineIntel.bin", CpioEntryMeta.file(1u32, 0x1A4u32), "ucode")?
+    let part1: Vec<u8> = b1.finish()?
+
+    let b2: CpioBuilder = CpioBuilder.new_crc()
+    b2.append_str("init", CpioEntryMeta.file(2u32, 0x1EDu32), "#!/bin/sh\n")?
+    let part2: Vec<u8> = b2.finish()?
+
+    // Concatenate part1 + 512-byte NUL padding + part2 + trailing NUL padding
+    let combined: std.bytes.Bytes = std.bytes.Bytes.new()
+    combined.push_bytes(part1.view_of())
+    let p: u64 = 0u64
+    while p < 128u64 {
+        combined.push_byte(0u8)
+        p += 1u64
+    }
+    combined.push_bytes(part2.view_of())
+    combined.push_u32_le(0u32)
+
+    let it: CpioIter = CpioIter.new(combined.view_of())
+    let .Some(e1) = it.next()? else { assert false }
+    assert e1.format == .Newc
+    assert test_cpio_bytes_eq(e1.name, "kernel/x86/microcode/GenuineIntel.bin")
+    assert test_cpio_bytes_eq(e1.data, "ucode")
+    assert it.next()? is .None
+    assert it.saw_trailer()
+
+    // Advance past NUL archive padding into second concatenated archive
+    assert it.advance_concatenated()
+    let .Some(e2) = it.next()? else { assert false }
+    assert e2.format == .Crc
+    assert test_cpio_bytes_eq(e2.name, "init")
+    assert test_cpio_bytes_eq(e2.data, "#!/bin/sh\n")
+    assert it.next()? is .None
+    assert it.saw_trailer()
+    assert !it.advance_concatenated()
+}
+
+test "cpio_dracut_multi_nul_padded_name" {
+    // Build a valid Newc entry whose declared namesize includes extra NUL padding bytes.
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("070701")
+    raw.push_str("00000001") // ino
+    raw.push_str("000081a4") // mode
+    raw.push_str("00000000") // uid
+    raw.push_str("00000000") // gid
+    raw.push_str("00000001") // nlink
+    raw.push_str("00000000") // mtime
+    raw.push_str("00000004") // filesize = 4
+    raw.push_str("00000000") // dev_major
+    raw.push_str("00000000") // dev_minor
+    raw.push_str("00000000") // rdev_major
+    raw.push_str("00000000") // rdev_minor
+    raw.push_str("0000000a") // namesize = 10 ("file" + 6 NULs -> 110+10=120, pad=0)
+    raw.push_str("00000000") // check
+    raw.push_str("file")
+    let z: u64 = 0u64
+    while z < 6u64 {
+        raw.push_byte(0u8)
+        z += 1u64
+    }
+    raw.push_str("data")
+    let trailer_only: Vec<u8> = CpioBuilder.new_newc().finish()?
+    raw.push_bytes(trailer_only.view_of())
+
+    let it: CpioIter = CpioIter.new(raw.view_of())
+    let .Some(ev) = it.next()? else { assert false }
+    assert test_cpio_bytes_eq(ev.name, "file")
+    assert test_cpio_bytes_eq(ev.data, "data")
+    assert it.next()? is .None
+    assert it.saw_trailer()
+}
+
+// ---------------------------------------------------------------------------
+// 6. Error Detection & Validation Tests
+// ---------------------------------------------------------------------------
+
+test "cpio_rejects_bad_magic_missing_trailer_truncation_and_bad_name" {
+    // Empty input -> MissingTrailer
+    let it_empty: CpioIter = CpioIter.new([])
+    let r_empty: Result<Option<CpioEntryView>, ArchiveError> = try it_empty.next()
+    assert r_empty is .Err(.MissingTrailer { offset: 0u64 })
+
+    // Invalid magic
+    let it_magic: CpioIter = CpioIter.new("07079900000000")
+    let r_magic: Result<Option<CpioEntryView>, ArchiveError> = try it_magic.next()
+    assert r_magic is .Err(.InvalidMagic { offset: 0u64 })
+
+    // Truncated Newc header
+    let it_trunc: CpioIter = CpioIter.new("07070100000001")
+    let r_trunc: Result<Option<CpioEntryView>, ArchiveError> = try it_trunc.next()
+    assert r_trunc is .Err(.TruncatedHeader { offset: 0u64, needed: 110u64, .. })
+
+    // Valid entry followed by EOF without TRAILER!!!
+    let b: CpioBuilder = CpioBuilder.new_newc()
+    b.append_str("only.txt", CpioEntryMeta.file(1u32, 0x1A4u32), "hi")?
+    let full: Vec<u8> = b.finish()?
+    // Strip the 124-byte trailer record
+    let without_trailer: [u8] = full.view_of()[0u64..full.len() - 124u64]
+    let it_notr: CpioIter = CpioIter.new(without_trailer)
+    let .Some(e1) = it_notr.next()? else { assert false }
+    assert test_cpio_bytes_eq(e1.name, "only.txt")
+    let r_notr: Result<Option<CpioEntryView>, ArchiveError> = try it_notr.next()
+    assert r_notr is .Err(.MissingTrailer { .. })
+
+    // Non-NUL-terminated filename
+    let bad_name: Vec<u8> = full.clone()
+    // "only.txt\0" -> byte 110 + 8 = 118 is the trailing NUL; overwrite with 'X'
+    bad_name[118u64] = 88u8
+    let it_bn: CpioIter = CpioIter.new(bad_name.view_of())
+    let r_bn: Result<Option<CpioEntryView>, ArchiveError> = try it_bn.next()
+    assert r_bn is .Err(.InvalidCpioName { .. })
+
+    // Invalid hex digit in Newc header
+    let bad_hex: Vec<u8> = full.clone()
+    bad_hex[10u64] = 122u8 // 'z'
+    let it_bh: CpioIter = CpioIter.new(bad_hex.view_of())
+    let r_bh: Result<Option<CpioEntryView>, ArchiveError> = try it_bh.next()
+    assert r_bh is .Err(.InvalidNumberField { .. })
+}
+
+test "cpio_builder_rejects_trailer_name_empty_name_and_odc_overflow" {
+    let b: CpioBuilder = CpioBuilder.new_newc()
+    let r1: Result<(), ArchiveError> = try b.append_str("TRAILER!!!", CpioEntryMeta.file(1u32, 0x1A4u32), [])
+    assert r1 is .Err(.InvalidFileName { .. })
+
+    let r2: Result<(), ArchiveError> = try b.append_str("", CpioEntryMeta.file(1u32, 0x1A4u32), [])
+    assert r2 is .Err(.InvalidFileName { len: 0u64 })
+
+    // ODC 6-digit octal field overflow (ino > 0o777777 = 262143)
+    let bo: CpioBuilder = CpioBuilder.new_odc()
+    let r3: Result<(), ArchiveError> = try bo.append_str("x", CpioEntryMeta.file(300_000u32, 0x1A4u32), [])
+    assert r3 is .Err(.FieldOverflow { .. })
+}
+
+test "cpio_empty_archive_valid_for_all_three_formats" {
+    let raw_newc: Vec<u8> = CpioBuilder.new_newc().finish()?
+    let it1: CpioIter = CpioIter.new(raw_newc.view_of())
+    assert it1.next()? is .None
+    assert it1.saw_trailer()
+
+    let raw_crc: Vec<u8> = CpioBuilder.new_crc().finish()?
+    let it2: CpioIter = CpioIter.new(raw_crc.view_of())
+    assert it2.next()? is .None
+    assert it2.saw_trailer()
+
+    let raw_odc: Vec<u8> = CpioBuilder.new_odc().finish()?
+    let it3: CpioIter = CpioIter.new(raw_odc.view_of())
+    assert it3.next()? is .None
+    assert it3.saw_trailer()
+}
+
+test "cpio_newc_uppercase_and_mixed_case_hex" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("070701")
+    raw.push_str("0000000A") // ino = 10
+    raw.push_str("000081A4") // mode = 0o100644 (uppercase hex)
+    raw.push_str("000003E8") // uid = 1000
+    raw.push_str("000003e8") // gid = 1000 (lowercase hex)
+    raw.push_str("00000001") // nlink
+    raw.push_str("65A0B1C2") // mtime (mixed)
+    raw.push_str("00000004") // filesize = 4
+    raw.push_str("00000000")
+    raw.push_str("00000000")
+    raw.push_str("00000000")
+    raw.push_str("00000000")
+    raw.push_str("00000006") // namesize = 6 ("hi.tx\0" -> 110+6=116, pad=0)
+    raw.push_str("00000000")
+    raw.push_str("hi.tx")
+    raw.push_byte(0u8)
+    raw.push_str("TEST")
+    let tr: Vec<u8> = CpioBuilder.new_newc().finish()?
+    raw.push_bytes(tr.view_of())
+
+    let it: CpioIter = CpioIter.new(raw.view_of())
+    let .Some(ev) = it.next()? else { assert false }
+    assert ev.ino == 10u32
+    assert ev.mode == 0x81A4u32
+    assert ev.uid == 1000u32
+    assert ev.gid == 1000u32
+    assert ev.mtime == 0x65A0_B1C2u64
+    assert test_cpio_bytes_eq(ev.name, "hi.tx")
+    assert test_cpio_bytes_eq(ev.data, "TEST")
+    assert it.next()? is .None
+    assert it.saw_trailer()
+}
+
+test "cpio_mode_file_type_all_eight_variants" {
+    let types: Vec<CpioModeFileType> = [
+        .Fifo,
+        .Char,
+        .Directory,
+        .Block,
+        .Regular,
+        .NetworkSpecial,
+        .Symlink,
+        .Socket,
+    ]
+    let i: u64 = 0u64
+    while i < types.len() {
+        let bits: u32 = types[i].to_mode_bits() | 0x1A4u32
+        let decoded: Option<CpioModeFileType> = CpioModeFileType.from_mode(bits)
+        assert decoded is .Some(t) && t == types[i]
+        i += 1u64
+    }
+    assert CpioModeFileType.from_mode(0x0000u32) is .None
+    assert CpioModeFileType.from_mode(0xF000u32) is .None
+}
+
+test "cpio_huge_declared_namesize_rejected_without_allocation" {
+    // Regression matching cpio-rs `test_huge_truncated_name`: declared 0x20000000 name length.
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("070701")
+    raw.push_str("0000000000000000000000000000000000000001000000000000000000000000000000000000000000000000")
+    raw.push_str("20000000") // namesize = 512 MiB
+    raw.push_str("00000000")
+    raw.push_str("partial")
+    raw.push_byte(0u8)
+
+    let it: CpioIter = CpioIter.new(raw.view_of())
+    let r: Result<Option<CpioEntryView>, ArchiveError> = try it.next()
+    assert r is .Err(.TruncatedEntry { needed: 0x2000_0000u64, available: 8u64, .. })
+}
+
+test "cpio_odc_rejects_invalid_octal_and_truncation" {
+    // Truncated ODC header (< 76B)
+    let it1: CpioIter = CpioIter.new("070707000000")
+    let r1: Result<Option<CpioEntryView>, ArchiveError> = try it1.next()
+    assert r1 is .Err(.TruncatedHeader { offset: 0u64, needed: 76u64, .. })
+
+    // Invalid octal digit '8' inside ODC header
+    let b: CpioBuilder = CpioBuilder.new_odc()
+    b.append_str("f", CpioEntryMeta.file(1u32, 0x1A4u32), "ok")?
+    let raw: Vec<u8> = b.finish()?
+    let bad: Vec<u8> = raw.clone()
+    bad[12u64] = 56u8 // '8' in c_ino
+    let it2: CpioIter = CpioIter.new(bad.view_of())
+    let r2: Result<Option<CpioEntryView>, ArchiveError> = try it2.next()
+    assert r2 is .Err(.InvalidNumberField { offset: 12u64 })
+
+    // Truncated ODC payload
+    let trunc: [u8] = raw.view_of()[0u64..79u64] // 76 header + 2 name + 1 of 2 payload bytes
+    let it3: CpioIter = CpioIter.new(trunc)
+    let r3: Result<Option<CpioEntryView>, ArchiveError> = try it3.next()
+    assert r3 is .Err(.TruncatedEntry { needed: 2u64, available: 1u64, .. })
+}
+
+test "cpio_crc_zero_length_and_multiblock_payload" {
+    let b: CpioBuilder = CpioBuilder.new_crc()
+    b.append_str("empty_dir", CpioEntryMeta.dir(1u32, 0x1EDu32), [])?
+    let big: Vec<u8> = Vec.with_capacity<u8>(8195u64) // 8 KiB + 3 bytes (requires 1 pad byte)
+    let i: u64 = 0u64
+    while i < 8195u64 {
+        big.push(((i * 131u64 + 7u64) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    b.append_str("lib/firmware/large.bin", CpioEntryMeta.file(2u32, 0x1A4u32), big.view_of())?
+    let archive: Vec<u8> = b.finish()?
+
+    let it: CpioIter = CpioIter.new(archive.view_of())
+    let .Some(e1) = it.next()? else { assert false }
+    assert e1.checksum == 0u32
+    assert e1.data.len() == 0u64
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert e2.filesize == 8195u64
+    assert e2.checksum == cpio_checksum(big.view_of())
+    assert test_cpio_bytes_eq(e2.data, big.view_of())
+    assert it.next()? is .None
+    assert it.saw_trailer()
+}

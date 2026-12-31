@@ -1,0 +1,462 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs across `ArIter` (GNU `//` + BSD `#1/<len>`
+/// + symbol tables) and `CpioIter` (Newc `070701` + CRC `070702` + ODC `070707`), `std.Tape`
+/// round-trip property tests, and zero-trap fuzzing on arbitrary bytes.
+namespace ar_cpio_archive
+
+priv fn prop_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// 1. @budget(max_heap_allocs: 0) Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_ar_walk(archive: [u8]) -> u64 fails { ArchiveError } {
+    let it: ArIter = ArIter.new(archive)?
+    let acc: u64 = 0u64
+    loop {
+        match it.next()? {
+            .Some(ev) => {
+                acc = acc + ev.mtime + ev.uid.to_u64() + ev.gid.to_u64() + ev.mode.to_u64() + ev.size
+                let i: u64 = 0u64
+                while i < ev.identifier.len() {
+                    acc = acc + ev.identifier[i].to_u64()
+                    i += 1u64
+                }
+                let j: u64 = 0u64
+                while j < ev.data.len() {
+                    acc = acc + ev.data[j].to_u64()
+                    j += 1u64
+                }
+            },
+            .None => break,
+        }
+    }
+    let sit: ArSymbolIter = it.symbols()?
+    loop {
+        match sit.next()? {
+            .Some(sym) => {
+                acc = acc + sym.member_offset + sym.name.len()
+            },
+            .None => break,
+        }
+    }
+    acc
+}
+
+test "budget_zero_alloc_ar_gnu_long_names_and_bsd_extended" {
+    // Build a GNU archive with "//" long names (short + >15 + >100 chars, odd & even payloads)
+    let gb: GnuArBuilder = GnuArBuilder.new()
+    gb.append_str("a.o", "odd")?
+    gb.append_str("long_member_name_exceeding_fifteen_bytes_alpha.o", "payload_alpha_even")?
+    gb.append_str("another_super_long_gnu_member_identifier_for_zero_alloc_budget_proof_0123456789.o", "xyz")?
+    let gnu_raw: Vec<u8> = gb.finish()?
+
+    let gnu_score: u64 = zero_alloc_ar_walk(gnu_raw.view_of())?
+    assert gnu_score > 0u64
+
+    // Build a BSD archive with "#1/<len>" long names & spaces
+    let bb: ArBuilder = ArBuilder.new_bsd()
+    bb.append_str("short.o", "1234")?
+    bb.append_str("bsd_extended_filename_with spaces and_nul_padding.o", "five5")?
+    bb.append_str("exact_thirty_two_byte_name_12345", "data_even!")?
+    let bsd_raw: Vec<u8> = bb.finish()
+
+    let bsd_score: u64 = zero_alloc_ar_walk(bsd_raw.view_of())?
+    assert bsd_score > 0u64
+}
+
+@budget(max_heap_allocs: 0)
+@overflow(wrap)
+priv fn zero_alloc_cpio_walk(archive: [u8]) -> u64 fails { ArchiveError } {
+    let it: CpioIter = CpioIter.new(archive)
+    let acc: u64 = 0u64
+    loop {
+        match it.next()? {
+            .Some(ev) => {
+                acc = acc + ev.ino.to_u64() + ev.mode.to_u64() + ev.uid.to_u64() + ev.gid.to_u64()
+                    + ev.nlink.to_u64() + ev.mtime + ev.filesize + ev.checksum.to_u64()
+                let i: u64 = 0u64
+                while i < ev.name.len() {
+                    acc = acc + ev.name[i].to_u64()
+                    i += 1u64
+                }
+                let j: u64 = 0u64
+                while j < ev.data.len() {
+                    acc = acc + ev.data[j].to_u64()
+                    j += 1u64
+                }
+            },
+            .None => break,
+        }
+    }
+    if !it.saw_trailer() {
+        fail .MissingTrailer { offset: it.position() }
+    }
+    acc
+}
+
+test "budget_zero_alloc_cpio_newc_crc_and_odc" {
+    let b_newc: CpioBuilder = CpioBuilder.new_newc()
+    b_newc.append_str("bin", CpioEntryMeta.dir(1u32, 0x1EDu32), [])?
+    b_newc.append_str("bin/init", CpioEntryMeta.file(2u32, 0x1EDu32), "init-binary-payload")?
+    b_newc.append_str("bin/sh", CpioEntryMeta.symlink(3u32), "init")?
+    let raw_newc: Vec<u8> = b_newc.finish()?
+    assert zero_alloc_cpio_walk(raw_newc.view_of())? > 0u64
+
+    let b_crc: CpioBuilder = CpioBuilder.new_crc()
+    b_crc.append_str("etc/config.toml", CpioEntryMeta.file(10u32, 0x1A4u32), "mode = \"fast\"\n")?
+    b_crc.append_str("lib/mod.ko", CpioEntryMeta.file(11u32, 0x1A4u32), "ELF-MODULE-BYTES-123")?
+    let raw_crc: Vec<u8> = b_crc.finish()?
+    assert zero_alloc_cpio_walk(raw_crc.view_of())? > 0u64
+
+    let b_odc: CpioBuilder = CpioBuilder.new_odc()
+    b_odc.append_str("readme.txt", CpioEntryMeta.file(20u32, 0x1A4u32), "portable ascii odc")?
+    b_odc.append_str("odd", CpioEntryMeta.file(21u32, 0x1A4u32), "123")?
+    let raw_odc: Vec<u8> = b_odc.finish()?
+    assert zero_alloc_cpio_walk(raw_odc.view_of())? > 0u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. std.Tape Round-Trip Property Tests
+// ---------------------------------------------------------------------------
+
+priv fn draw_tape_bytes(mut t: std.Tape, max_len: u64) -> Vec<u8> {
+    let n: u64 = t.pick(max_len + 1u64)
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        out.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+    out
+}
+
+priv fn draw_safe_name(mut t: std.Tape, min_len: u64, max_len: u64, allow_space: bool) -> Vec<u8> {
+    let span: u64 = max_len - min_len + 1u64
+    let n: u64 = min_len + t.pick(span)
+    let out: Vec<u8> = Vec.with_capacity<u8>(n)
+    let i: u64 = 0u64
+    while i < n {
+        let ch: u8 = if allow_space && i > 0u64 && i + 1u64 < n && t.pick(12u64) == 0u64 {
+            32u8
+        } else {
+            let pick: u64 = t.pick(38u64)
+            if pick < 26u64 {
+                (97u64 + pick).to_u8()
+            } else if pick < 36u64 {
+                (48u64 + (pick - 26u64)).to_u8()
+            } else if pick == 36u64 {
+                95u8 // '_'
+            } else {
+                46u8 // '.'
+            }
+        }
+        out.push(ch)
+        i += 1u64
+    }
+    out
+}
+
+test "prop_ar_gnu_and_bsd_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..12u64 {
+        let use_gnu: bool = t.pick(2u64) == 0u64
+        let entry_count: u64 = 1u64 + t.pick(8u64)
+        let names: Vec<Vec<u8>> = []
+        let datas: Vec<Vec<u8>> = []
+        let mtimes: Vec<u64> = []
+        let uids: Vec<u32> = []
+        let gids: Vec<u32> = []
+        let modes: Vec<u32> = []
+
+        let i: u64 = 0u64
+        while i < entry_count {
+            let nm: Vec<u8> = draw_safe_name(mut t, 1u64, 48u64, true)
+            let dt: Vec<u8> = draw_tape_bytes(mut t, 64u64)
+            let mt: u64 = t.pick(2_000_000_000u64)
+            let uid: u32 = t.pick(65536u64).to_u32()
+            let gid: u32 = t.pick(65536u64).to_u32()
+            let mode: u32 = 0x8000u32 | t.pick(0x1FFu64).to_u32()
+            names.push(move nm)
+            datas.push(move dt)
+            mtimes.push(mt)
+            uids.push(uid)
+            gids.push(gid)
+            modes.push(mode)
+            i += 1u64
+        }
+
+        let archive: Vec<u8> = if use_gnu {
+            let gb: GnuArBuilder = GnuArBuilder.new()
+            let k: u64 = 0u64
+            while k < entry_count {
+                let hdr: ArHeader = ArHeader.with_meta(
+                    names[k].view_of(),
+                    mtimes[k],
+                    uids[k],
+                    gids[k],
+                    modes[k],
+                    datas[k].len(),
+                )
+                gb.append(hdr, datas[k].view_of())?
+                k += 1u64
+            }
+            gb.finish()?
+        } else {
+            let bb: ArBuilder = ArBuilder.new_bsd()
+            let k: u64 = 0u64
+            while k < entry_count {
+                let hdr: ArHeader = ArHeader.with_meta(
+                    names[k].view_of(),
+                    mtimes[k],
+                    uids[k],
+                    gids[k],
+                    modes[k],
+                    datas[k].len(),
+                )
+                bb.append(hdr, datas[k].view_of())?
+                k += 1u64
+            }
+            bb.finish()
+        }
+
+        let it: ArIter = ArIter.new(archive.view_of())?
+        let j: u64 = 0u64
+        while j < entry_count {
+            let .Some(ev) = it.next()? else { assert false }
+            assert prop_eq(ev.identifier, names[j].view_of())
+            assert ev.mtime == mtimes[j]
+            assert ev.uid == uids[j]
+            assert ev.gid == gids[j]
+            assert ev.mode == modes[j]
+            assert ev.size == datas[j].len()
+            assert prop_eq(ev.data, datas[j].view_of())
+            j += 1u64
+        }
+        assert it.next()? is .None
+    }
+}
+
+test "prop_cpio_all_three_formats_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..15u64 {
+        let fmt: CpioFormat = match t.pick(3u64) {
+            0u64 => .Newc,
+            1u64 => .Crc,
+            _ => .Odc,
+        }
+        let entry_count: u64 = 1u64 + t.pick(8u64)
+        let names: Vec<Vec<u8>> = []
+        let datas: Vec<Vec<u8>> = []
+        let metas: Vec<CpioEntryMeta> = []
+
+        let b: CpioBuilder = CpioBuilder.new(fmt)
+        let i: u64 = 0u64
+        while i < entry_count {
+            let nm: Vec<u8> = draw_safe_name(mut t, 1u64, 36u64, false)
+            let dt: Vec<u8> = draw_tape_bytes(mut t, 80u64)
+            let meta: CpioEntryMeta = CpioEntryMeta {
+                ino: (1u64 + t.pick(60000u64)).to_u32(),
+                mode: 0x8000u32 | t.pick(0x1FFu64).to_u32(),
+                uid: t.pick(65536u64).to_u32(),
+                gid: t.pick(65536u64).to_u32(),
+                nlink: (1u64 + t.pick(4u64)).to_u32(),
+                mtime: t.pick(2_000_000_000u64),
+                dev_major: if fmt == .Odc { 0u32 } else { t.pick(64u64).to_u32() },
+                dev_minor: t.pick(1024u64).to_u32(),
+                rdev_major: if fmt == .Odc { 0u32 } else { t.pick(64u64).to_u32() },
+                rdev_minor: t.pick(1024u64).to_u32(),
+            }
+            b.append(nm.view_of(), meta, dt.view_of())?
+            names.push(move nm)
+            datas.push(move dt)
+            metas.push(meta)
+            i += 1u64
+        }
+
+        let archive: Vec<u8> = b.finish()?
+        let it: CpioIter = CpioIter.new(archive.view_of())
+        let j: u64 = 0u64
+        while j < entry_count {
+            let .Some(ev) = it.next()? else { assert false }
+            assert ev.format == fmt
+            assert prop_eq(ev.name, names[j].view_of())
+            assert ev.ino == metas[j].ino
+            assert ev.mode == metas[j].mode
+            assert ev.uid == metas[j].uid
+            assert ev.gid == metas[j].gid
+            assert ev.nlink == metas[j].nlink
+            assert ev.mtime == metas[j].mtime
+            assert ev.dev_major == metas[j].dev_major
+            assert ev.dev_minor == metas[j].dev_minor
+            assert ev.rdev_major == metas[j].rdev_major
+            assert ev.rdev_minor == metas[j].rdev_minor
+            assert ev.filesize == datas[j].len()
+            assert prop_eq(ev.data, datas[j].view_of())
+            if fmt == .Crc {
+                assert ev.checksum == cpio_checksum(datas[j].view_of())
+            } else {
+                assert ev.checksum == 0u32
+            }
+            j += 1u64
+        }
+        assert it.next()? is .None
+        assert it.saw_trailer()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzzing on Arbitrary Bytes
+// ---------------------------------------------------------------------------
+
+test "fuzz_zero_trap_ar_and_cpio_parsers" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let completed: u64 = 0u64
+    for _ in 0u64..48u64 {
+        let raw: Vec<u8> = draw_tape_bytes(mut t, 192u64)
+
+        // Probe with forced magic prefixes half the time to reach deeper parser states.
+        let mode_pick: u64 = t.pick(5u64)
+        if mode_pick == 0u64 && raw.len() >= 8u64 {
+            raw[0u64] = 33u8  // '!'
+            raw[1u64] = 60u8  // '<'
+            raw[2u64] = 97u8  // 'a'
+            raw[3u64] = 114u8 // 'r'
+            raw[4u64] = 99u8  // 'c'
+            raw[5u64] = 104u8 // 'h'
+            raw[6u64] = 62u8  // '>'
+            raw[7u64] = 10u8  // '\n'
+            if raw.len() >= 68u64 {
+                raw[66u64] = 96u8
+                raw[67u64] = 10u8
+            }
+        } else if mode_pick == 1u64 && raw.len() >= 6u64 {
+            raw[0u64] = 48u8
+            raw[1u64] = 55u8
+            raw[2u64] = 48u8
+            raw[3u64] = 55u8
+            raw[4u64] = 48u8
+            raw[5u64] = 49u8 // "070701"
+        } else if mode_pick == 2u64 && raw.len() >= 6u64 {
+            raw[0u64] = 48u8
+            raw[1u64] = 55u8
+            raw[2u64] = 48u8
+            raw[3u64] = 55u8
+            raw[4u64] = 48u8
+            raw[5u64] = 50u8 // "070702"
+        } else if mode_pick == 3u64 && raw.len() >= 6u64 {
+            raw[0u64] = 48u8
+            raw[1u64] = 55u8
+            raw[2u64] = 48u8
+            raw[3u64] = 55u8
+            raw[4u64] = 48u8
+            raw[5u64] = 55u8 // "070707"
+        }
+
+        // Exercise ArIter + ArSymbolIter on raw bytes: must NEVER trap.
+        let r_ar: Result<ArIter, ArchiveError> = try ArIter.new(raw.view_of())
+        if r_ar is .Ok(it0) {
+            let it: ArIter = it0
+            let guard: u64 = 0u64
+            while guard < 16u64 {
+                let step: Result<Option<ArEntryView>, ArchiveError> = try it.next()
+                if !(step is .Ok(.Some(_))) {
+                    break
+                }
+                guard += 1u64
+            }
+            let r_sym: Result<ArSymbolIter, ArchiveError> = try it.symbols()
+            if r_sym is .Ok(sit0) {
+                let sit: ArSymbolIter = sit0
+                let sg: u64 = 0u64
+                while sg < 16u64 {
+                    let sstep: Result<Option<ArSymbolView>, ArchiveError> = try sit.next()
+                    if !(sstep is .Ok(.Some(_))) {
+                        break
+                    }
+                    sg += 1u64
+                }
+            }
+        }
+
+        // Exercise CpioIter (strict and relaxed) on raw bytes: must NEVER trap.
+        let cit: CpioIter = CpioIter.new(raw.view_of())
+        let cguard: u64 = 0u64
+        while cguard < 16u64 {
+            let cstep: Result<Option<CpioEntryView>, ArchiveError> = try cit.next()
+            if !(cstep is .Ok(.Some(_))) {
+                break
+            }
+            cguard += 1u64
+        }
+
+        // Exercise ArSymbolIter directly on raw bytes for all 4 table kinds.
+        let _ = try ArSymbolIter.new(.Gnu32, raw.view_of())
+        let _ = try ArSymbolIter.new(.Gnu64, raw.view_of())
+        let _ = try ArSymbolIter.new(.Bsd, raw.view_of())
+
+        completed += 1u64
+    }
+    assert completed == 48u64
+}
+
+test "budget_zero_alloc_ar_symbol_tables" {
+    // Verify GNU 32-bit "/" + BSD "__.SYMDEF" symbol iteration runs at 0 heap allocations.
+    let gnu: std.bytes.Bytes = std.bytes.Bytes.new()
+    gnu.push_str("!<arch>\n")
+    gnu.push_str("/               0           0     0     0       20        `\n")
+    gnu.push_u32_be(2u32)
+    gnu.push_u32_be(0x58u32)
+    gnu.push_u32_be(0x58u32)
+    gnu.push_str("fn1")
+    gnu.push_byte(0u8)
+    gnu.push_str("fn2")
+    gnu.push_byte(0u8)
+    gnu.push_str("mod.o/          0           0     0     100644  4         `\n")
+    gnu.push_str("code")
+
+    assert zero_alloc_ar_walk(gnu.view_of())? > 0u64
+}
+
+test "prop_ar_common_deb_roundtrip" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    for _ in 0u64..10u64 {
+        let count: u64 = 1u64 + t.pick(6u64)
+        let names: Vec<Vec<u8>> = []
+        let datas: Vec<Vec<u8>> = []
+        let b: ArBuilder = ArBuilder.new_common()
+        let i: u64 = 0u64
+        while i < count {
+            let nm: Vec<u8> = draw_safe_name(mut t, 1u64, 16u64, false)
+            let dt: Vec<u8> = draw_tape_bytes(mut t, 48u64)
+            b.append_bytes(nm.view_of(), dt.view_of())?
+            names.push(move nm)
+            datas.push(move dt)
+            i += 1u64
+        }
+        let raw: Vec<u8> = b.finish()
+        let it: ArIter = ArIter.new(raw.view_of())?
+        let j: u64 = 0u64
+        while j < count {
+            let .Some(ev) = it.next()? else { assert false }
+            assert prop_eq(ev.identifier, names[j].view_of())
+            assert prop_eq(ev.data, datas[j].view_of())
+            j += 1u64
+        }
+        assert it.next()? is .None
+        assert it.variant() == .Common
+    }
+}

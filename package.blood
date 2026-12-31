@@ -1,0 +1,11 @@
+/// Pure Blood zero-allocation codec for Unix `ar` (Common / Debian `.deb`, GNU SVR4 `//`
+/// long names + `/` & `/SYM64/` symbol tables, BSD / Darwin `#1/<len>` + `__.SYMDEF`)
+/// and Linux `cpio` (SVR4 Newc `070701`, SVR4 CRC `070702`, Portable ASCII ODC `070707`).
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "ar_cpio_archive"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

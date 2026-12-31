@@ -1,0 +1,40 @@
+/// Zero-allocation error taxonomy for Unix `ar` and Linux `cpio` archive parsing and building.
+///
+/// Every variant is `@derive(Copy, Eq, Show)` so zero-allocation streaming iterators and
+/// `@budget(max_heap_allocs: 0)` callers remain completely heap-free even on failure paths.
+namespace ar_cpio_archive
+
+/// All recoverable failure modes in `ar_cpio_archive`.
+@derive(Copy, Eq, Show)
+pub enum ArchiveError {
+    /// Archive did not start with a recognized magic header (`!<arch>\n`, `070701`, `070702`, or `070707`).
+    InvalidMagic { pub offset: u64 }
+    /// Input ended before a complete fixed-size archive header was available.
+    TruncatedHeader { pub offset: u64, pub needed: u64, pub available: u64 }
+    /// Unix `ar` 60-byte entry header did not end with the required `` `\n `` (`0x60 0x0A`) terminator.
+    InvalidHeaderTerminator { pub offset: u64 }
+    /// ASCII numeric header field (decimal, octal, or hexadecimal) was malformed or overflowed.
+    InvalidNumberField { pub offset: u64 }
+    /// Entry filename, alignment padding, or payload extended beyond the end of the archive buffer.
+    TruncatedEntry { pub offset: u64, pub needed: u64, pub available: u64 }
+    /// Alignment padding byte after an odd-sized Unix `ar` entry was not `'\n'` (`0x0A`).
+    InvalidPaddingByte { pub offset: u64, pub found: u8 }
+    /// GNU `ar` `/<offset>` filename reference was out of range or had no preceding `//` string table.
+    InvalidGnuNameOffset { pub offset: u64, pub name_offset: u64 }
+    /// BSD `ar` `#1/<len>` extended filename length exceeded the entry's declared byte size.
+    InvalidBsdNameLength { pub offset: u64, pub name_len: u64, pub entry_size: u64 }
+    /// Unix `ar` symbol table (`/`, `/SYM64/`, or `__.SYMDEF`) was truncated or structurally invalid.
+    InvalidSymbolTable { pub offset: u64 }
+    /// Linux `cpio` entry filename had length 0 or lacked its required trailing NUL byte.
+    InvalidCpioName { pub offset: u64 }
+    /// Linux `cpio` SVR4 CRC (`070702`) payload byte-sum did not match the header `c_check` field.
+    CpioChecksumMismatch { pub offset: u64, pub expected: u32, pub actual: u32 }
+    /// Linux `cpio` archive reached EOF without encountering the mandatory `TRAILER!!!` record.
+    MissingTrailer { pub offset: u64 }
+    /// Writer received an invalid filename (empty, NUL byte, or exceeding Common `ar` constraints).
+    InvalidFileName { pub len: u64 }
+    /// Writer metadata field or payload size exceeded the format's wire representation limit.
+    FieldOverflow { pub value: u64, pub max: u64 }
+    /// Declared header size did not match the provided payload slice length.
+    SizeMismatch { pub header_size: u64, pub actual_size: u64 }
+}

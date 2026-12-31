@@ -1,0 +1,952 @@
+/// Zero-allocation Linux `cpio` archive reader (`CpioIter`, `CpioEntryView`) and builder
+/// (`CpioBuilder`) supporting all three standard ASCII `cpio` formats:
+/// - **SVR4 Newc (`070701`)** — 110-byte hex header, 4-byte aligned names & payloads (Linux initramfs & RPM).
+/// - **SVR4 CRC (`070702`)** — identical to Newc with 32-bit wrapping byte-sum checksum verification/generation.
+/// - **Portable ASCII ODC (`070707`)** — POSIX.1-1988 76-byte octal header, unpadded names & payloads.
+namespace ar_cpio_archive
+
+/// Byte length of an SVR4 Newc (`070701`) or SVR4 CRC (`070702`) header.
+pub const CPIO_NEWC_HEADER_LEN: u64 = 110u64
+
+/// Byte length of a Portable ASCII ODC (`070707`) header.
+pub const CPIO_ODC_HEADER_LEN: u64 = 76u64
+
+/// Maximum representable 6-digit octal field in ODC (`0o777777 = 262143`).
+pub const CPIO_ODC_MAX_6OCT: u64 = 0x0003_FFFFu64
+
+/// Maximum representable 11-digit octal field in ODC (`0o77777777777 = 8589934591`).
+pub const CPIO_ODC_MAX_11OCT: u64 = 0x0001_FFFF_FFFFu64
+
+/// Unix `S_IFMT` file-type mask in `mode` (`0o170000`).
+pub const CPIO_MODE_TYPE_MASK: u32 = 0xF000u32
+
+// ---------------------------------------------------------------------------
+// Format & Mode File Type Enums
+// ---------------------------------------------------------------------------
+
+/// Official ASCII `cpio` archive format variant.
+@derive(Copy, Eq, Show)
+pub enum CpioFormat {
+    /// SVR4 portable format without CRC (`"070701"`).
+    Newc
+    /// SVR4 portable format with 32-bit wrapping byte-sum checksum (`"070702"`).
+    Crc
+    /// POSIX.1-1988 portable ASCII octal format (`"070707"`).
+    Odc
+}
+
+/// Unix inode file type encoded in the top 4 bits of `mode` (`mode & 0o170000`).
+@derive(Copy, Eq, Show)
+pub enum CpioModeFileType {
+    /// Named pipe (`0o010000`).
+    Fifo
+    /// Character device (`0o020000`).
+    Char
+    /// Directory (`0o040000`).
+    Directory
+    /// Block device (`0o060000`).
+    Block
+    /// Regular file (`0o100000`).
+    Regular
+    /// Network special file (`0o110000`).
+    NetworkSpecial
+    /// Symbolic link (`0o120000`).
+    Symlink
+    /// Unix domain socket (`0o140000`).
+    Socket
+}
+
+/// Encode `CpioModeFileType` to its `S_IFMT` mode bits.
+@inline(always)
+pub fn CpioModeFileType.to_mode_bits(t: CpioModeFileType) -> u32 {
+    match t {
+        .Fifo => 0x1000u32,           // 0o010000
+        .Char => 0x2000u32,           // 0o020000
+        .Directory => 0x4000u32,      // 0o040000
+        .Block => 0x6000u32,          // 0o060000
+        .Regular => 0x8000u32,        // 0o100000
+        .NetworkSpecial => 0x9000u32, // 0o110000
+        .Symlink => 0xA000u32,        // 0o120000
+        .Socket => 0xC000u32,         // 0o140000
+    }
+}
+
+/// Decode the `S_IFMT` file type from a `mode` bitfield, or `.None` if unrecognized.
+@inline(always)
+pub fn CpioModeFileType.from_mode(mode: u32) -> Option<CpioModeFileType> {
+    match mode & CPIO_MODE_TYPE_MASK {
+        0x1000u32 => .Some(.Fifo),
+        0x2000u32 => .Some(.Char),
+        0x4000u32 => .Some(.Directory),
+        0x6000u32 => .Some(.Block),
+        0x8000u32 => .Some(.Regular),
+        0x9000u32 => .Some(.NetworkSpecial),
+        0xA000u32 => .Some(.Symlink),
+        0xC000u32 => .Some(.Socket),
+        _ => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Checksum & Zero-Alloc Numeric Parsers
+// ---------------------------------------------------------------------------
+
+/// Compute the SVR4 `cpio` CRC (`070702`) checksum: wrapping 32-bit unsigned sum of all bytes.
+@inline
+@overflow(wrap)
+pub fn cpio_checksum(data: [u8]) -> u32 {
+    let sum: u32 = 0u32
+    let i: u64 = 0u64
+    let n: u64 = data.len()
+    while i < n {
+        sum = sum + data[i].to_u32()
+        i += 1u64
+    }
+    sum
+}
+
+@inline(always)
+priv fn is_trailer_name(name: [u8]) -> bool {
+    // "TRAILER!!!"
+    name.len() == 10u64
+        && name[0u64] == 84u8
+        && name[1u64] == 82u8
+        && name[2u64] == 65u8
+        && name[3u64] == 73u8
+        && name[4u64] == 76u8
+        && name[5u64] == 69u8
+        && name[6u64] == 82u8
+        && name[7u64] == 33u8
+        && name[8u64] == 33u8
+        && name[9u64] == 33u8
+}
+
+@inline(always)
+priv fn decode_hex_nibble(b: u8) -> u32 {
+    if b >= 48u8 && b <= 57u8 {
+        (b - 48u8).to_u32()
+    } else if b >= 97u8 && b <= 102u8 {
+        (b - 87u8).to_u32()
+    } else if b >= 65u8 && b <= 70u8 {
+        (b - 55u8).to_u32()
+    } else {
+        0xFFFF_FFFFu32
+    }
+}
+
+/// Parse an 8-character ASCII hexadecimal `u32` at `data[start..start + 8]`.
+@inline(always)
+priv fn parse_hex_u32(data: [u8], start: u64) -> u32 fails { ArchiveError } {
+    let acc: u32 = 0u32
+    let i: u64 = 0u64
+    while i < 8u64 {
+        let d: u32 = decode_hex_nibble(data[start + i])
+        if d > 15u32 {
+            fail .InvalidNumberField { offset: start + i }
+        }
+        acc = (acc << 4u32) | d
+        i += 1u64
+    }
+    acc
+}
+
+/// Parse a fixed-width ASCII octal `u64` at `data[start..start + len]` (`len <= 11`).
+@inline
+priv fn parse_oct_u64(data: [u8], start: u64, len: u64) -> u64 fails { ArchiveError } {
+    let acc: u64 = 0u64
+    let i: u64 = 0u64
+    while i < len {
+        let ch: u8 = data[start + i]
+        if ch < 48u8 || ch > 55u8 {
+            fail .InvalidNumberField { offset: start + i }
+        }
+        acc = (acc << 3u64) | (ch - 48u8).to_u64()
+        i += 1u64
+    }
+    acc
+}
+
+/// Parse a 6-byte magic header (`"070701"`, `"070702"`, or `"070707"`) at `data[pos..pos + 6]`.
+@inline(always)
+priv fn parse_cpio_magic(data: [u8], pos: u64) -> CpioFormat fails { ArchiveError } {
+    if data[pos] == 48u8
+        && data[pos + 1u64] == 55u8
+        && data[pos + 2u64] == 48u8
+        && data[pos + 3u64] == 55u8
+        && data[pos + 4u64] == 48u8 {
+        let last: u8 = data[pos + 5u64]
+        if last == 49u8 {
+            return .Newc
+        }
+        if last == 50u8 {
+            return .Crc
+        }
+        if last == 55u8 {
+            return .Odc
+        }
+    }
+    fail .InvalidMagic { offset: pos }
+}
+
+/// Compute 4-byte alignment padding needed for `(110 + namesize)` without integer overflow.
+@inline(always)
+priv fn cpio_name_pad(namesize: u64) -> u64 {
+    // 110 % 4 == 2
+    (4u64 - ((2u64 + (namesize & 3u64)) & 3u64)) & 3u64
+}
+
+/// Compute 4-byte alignment padding needed for `filesize`.
+@inline(always)
+priv fn cpio_data_pad(filesize: u64) -> u64 {
+    (4u64 - (filesize & 3u64)) & 3u64
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc CpioEntryView & CpioIter (@derive(Copy))
+// ---------------------------------------------------------------------------
+
+/// Zero-copy view of a single entry yielded by `CpioIter`.
+///
+/// Both `name` (NUL-stripped) and `data` borrow directly from the archive slice with zero
+/// heap allocations.
+@derive(Copy)
+pub struct CpioEntryView {
+    /// Entry format (`Newc`, `Crc`, or `Odc`).
+    pub format: CpioFormat
+    /// Inode number.
+    pub ino: u32
+    /// File mode (permission bits + `S_IFMT` file type).
+    pub mode: u32
+    /// Owner user ID.
+    pub uid: u32
+    /// Owner group ID.
+    pub gid: u32
+    /// Number of hard links.
+    pub nlink: u32
+    /// Modification timestamp in Unix seconds (32-bit for Newc/CRC, 33-bit for ODC).
+    pub mtime: u64
+    /// Payload size in bytes (32-bit for Newc/CRC, 33-bit for ODC).
+    pub filesize: u64
+    /// Device major number (`0` for ODC).
+    pub dev_major: u32
+    /// Device minor number (holds full `c_dev` for ODC).
+    pub dev_minor: u32
+    /// Special file rdev major number (`0` for ODC).
+    pub rdev_major: u32
+    /// Special file rdev minor number (holds full `c_rdev` for ODC).
+    pub rdev_minor: u32
+    /// Header checksum (`0` for Newc/ODC; 32-bit wrapping byte-sum for CRC `070702`).
+    pub checksum: u32
+    /// Zero-copy filename bytes (excluding trailing NUL bytes).
+    pub name: [u8]
+    /// Zero-copy payload bytes (file contents or symlink target).
+    pub data: [u8]
+}
+
+/// Decode this entry's Unix file type (`Regular`, `Directory`, `Symlink`, etc.) from `mode`.
+@inline(always)
+pub fn CpioEntryView.file_type(e: CpioEntryView) -> Option<CpioModeFileType> {
+    CpioModeFileType.from_mode(e.mode)
+}
+
+/// Zero-allocation `@derive(Copy)` streaming iterator over a Linux `cpio` archive buffer `[u8]`.
+///
+/// Automatically detects `Newc` (`070701`), `Crc` (`070702`), and `Odc` (`070707`) records,
+/// validates alignment and NUL termination, optionally enforces strict 32-bit CRC verification
+/// on `070702` entries, and stops cleanly on `TRAILER!!!` (reporting `MissingTrailer` if EOF
+/// arrives before a trailer).
+@derive(Copy)
+pub struct CpioIter {
+    priv data: [u8]
+    priv pos: u64
+    priv verify_crc: bool
+    priv done: bool
+    priv saw_trailer: bool
+    priv failed: bool
+}
+
+/// Construct a new zero-allocation `CpioIter` with **strict** CRC (`070702`) verification enabled.
+@inline(always)
+pub fn CpioIter.new(data: [u8]) -> CpioIter {
+    CpioIter {
+        data,
+        pos: 0u64,
+        verify_crc: true,
+        done: false,
+        saw_trailer: false,
+        failed: false,
+    }
+}
+
+/// Construct a new zero-allocation `CpioIter` with configurable CRC (`070702`) verification.
+@inline(always)
+pub fn CpioIter.with_crc_verify(data: [u8], verify_crc: bool) -> CpioIter {
+    CpioIter {
+        data,
+        pos: 0u64,
+        verify_crc,
+        done: false,
+        saw_trailer: false,
+        failed: false,
+    }
+}
+
+/// True iff this iterator has terminated cleanly at a `TRAILER!!!` record.
+@inline(always)
+pub fn CpioIter.saw_trailer(it: CpioIter) -> bool {
+    it.saw_trailer
+}
+
+/// Current byte offset inside the underlying archive buffer.
+@inline(always)
+pub fn CpioIter.position(it: CpioIter) -> u64 {
+    it.pos
+}
+
+/// Skip trailing NUL archive padding after a `TRAILER!!!` record (e.g. concatenated Linux
+/// initramfs streams). Returns `true` and re-arms the iterator if non-zero bytes follow.
+pub fn CpioIter.advance_concatenated(mut it: CpioIter) -> bool {
+    if !it.saw_trailer || it.failed {
+        return false
+    }
+    let n: u64 = it.data.len()
+    while it.pos < n && it.data[it.pos] == 0u8 {
+        it.pos += 1u64
+    }
+    if it.pos < n {
+        it.done = false
+        it.saw_trailer = false
+        true
+    } else {
+        false
+    }
+}
+
+/// Advance the iterator and return the next `CpioEntryView`, or `.None` upon reaching `TRAILER!!!`.
+///
+/// Fails with `ArchiveError.MissingTrailer` if input ends without a `TRAILER!!!` sentinel.
+pub fn CpioIter.next(mut it: CpioIter) -> Option<CpioEntryView> fails { ArchiveError } {
+    if it.done || it.failed {
+        return .None
+    }
+    let n: u64 = it.data.len()
+    let p: u64 = it.pos
+    if p >= n {
+        it.failed = true
+        fail .MissingTrailer { offset: p }
+    }
+    if n - p < 6u64 {
+        it.failed = true
+        fail .TruncatedHeader { offset: p, needed: 6u64, available: n - p }
+    }
+
+    let fmt: CpioFormat = parse_cpio_magic(it.data, p) catch {
+        ArchiveError.InvalidMagic { offset } => {
+            it.failed = true
+            fail .InvalidMagic { offset }
+        },
+        _ => ?,
+    }
+
+    match fmt {
+        .Newc | .Crc => {
+            if n - p < CPIO_NEWC_HEADER_LEN {
+                it.failed = true
+                fail .TruncatedHeader { offset: p, needed: CPIO_NEWC_HEADER_LEN, available: n - p }
+            }
+            let ino: u32 = parse_hex_u32(it.data, p + 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let mode: u32 = parse_hex_u32(it.data, p + 14u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let uid: u32 = parse_hex_u32(it.data, p + 22u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let gid: u32 = parse_hex_u32(it.data, p + 30u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let nlink: u32 = parse_hex_u32(it.data, p + 38u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let mtime: u32 = parse_hex_u32(it.data, p + 46u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let filesize: u32 = parse_hex_u32(it.data, p + 54u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let dev_major: u32 = parse_hex_u32(it.data, p + 62u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let dev_minor: u32 = parse_hex_u32(it.data, p + 70u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let rdev_major: u32 = parse_hex_u32(it.data, p + 78u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let rdev_minor: u32 = parse_hex_u32(it.data, p + 86u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let namesize: u32 = parse_hex_u32(it.data, p + 94u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let checksum: u32 = parse_hex_u32(it.data, p + 102u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+
+            let name_len: u64 = namesize.to_u64()
+            if name_len == 0u64 {
+                it.failed = true
+                fail .InvalidCpioName { offset: p + 94u64 }
+            }
+            let name_start: u64 = p + CPIO_NEWC_HEADER_LEN
+            if name_len > n - name_start {
+                it.failed = true
+                fail .TruncatedEntry {
+                    offset: name_start,
+                    needed: name_len,
+                    available: n - name_start,
+                }
+            }
+            let name_raw_end: u64 = name_start + name_len
+            if it.data[name_raw_end - 1u64] != 0u8 {
+                it.failed = true
+                fail .InvalidCpioName { offset: name_raw_end - 1u64 }
+            }
+            // Trim trailing NULs (including dracut-cpio block-padded names).
+            let name_end: u64 = name_raw_end - 1u64
+            while name_end > name_start && it.data[name_end - 1u64] == 0u8 {
+                name_end -= 1u64
+            }
+
+            let npad: u64 = cpio_name_pad(name_len)
+            if npad > n - name_raw_end {
+                it.failed = true
+                fail .TruncatedEntry {
+                    offset: name_raw_end,
+                    needed: npad,
+                    available: n - name_raw_end,
+                }
+            }
+            let data_start: u64 = name_raw_end + npad
+            let fsize: u64 = filesize.to_u64()
+            if fsize > n - data_start {
+                it.failed = true
+                fail .TruncatedEntry {
+                    offset: data_start,
+                    needed: fsize,
+                    available: n - data_start,
+                }
+            }
+            let data_end: u64 = data_start + fsize
+            let dpad: u64 = cpio_data_pad(fsize)
+            if dpad > n - data_end {
+                it.failed = true
+                fail .TruncatedEntry {
+                    offset: data_end,
+                    needed: dpad,
+                    available: n - data_end,
+                }
+            }
+
+            it.pos = data_end + dpad
+            let name_slice: [u8] = it.data[name_start..name_end]
+            if is_trailer_name(name_slice) {
+                it.done = true
+                it.saw_trailer = true
+                return .None
+            }
+
+            let data_slice: [u8] = it.data[data_start..data_end]
+            if fmt == .Crc && it.verify_crc {
+                let actual: u32 = cpio_checksum(data_slice)
+                if actual != checksum {
+                    it.failed = true
+                    fail .CpioChecksumMismatch {
+                        offset: data_start,
+                        expected: checksum,
+                        actual,
+                    }
+                }
+            }
+
+            .Some(CpioEntryView {
+                format: fmt,
+                ino,
+                mode,
+                uid,
+                gid,
+                nlink,
+                mtime: mtime.to_u64(),
+                filesize: fsize,
+                dev_major,
+                dev_minor,
+                rdev_major,
+                rdev_minor,
+                checksum,
+                name: name_slice,
+                data: data_slice,
+            })
+        },
+        .Odc => {
+            if n - p < CPIO_ODC_HEADER_LEN {
+                it.failed = true
+                fail .TruncatedHeader { offset: p, needed: CPIO_ODC_HEADER_LEN, available: n - p }
+            }
+            let dev: u64 = parse_oct_u64(it.data, p + 6u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let ino: u64 = parse_oct_u64(it.data, p + 12u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let mode: u64 = parse_oct_u64(it.data, p + 18u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let uid: u64 = parse_oct_u64(it.data, p + 24u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let gid: u64 = parse_oct_u64(it.data, p + 30u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let nlink: u64 = parse_oct_u64(it.data, p + 36u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let rdev: u64 = parse_oct_u64(it.data, p + 42u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let mtime: u64 = parse_oct_u64(it.data, p + 48u64, 11u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let namesize: u64 = parse_oct_u64(it.data, p + 59u64, 6u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let filesize: u64 = parse_oct_u64(it.data, p + 65u64, 11u64) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+
+            if namesize == 0u64 {
+                it.failed = true
+                fail .InvalidCpioName { offset: p + 59u64 }
+            }
+            let name_start: u64 = p + CPIO_ODC_HEADER_LEN
+            if namesize > n - name_start {
+                it.failed = true
+                fail .TruncatedEntry {
+                    offset: name_start,
+                    needed: namesize,
+                    available: n - name_start,
+                }
+            }
+            let name_raw_end: u64 = name_start + namesize
+            if it.data[name_raw_end - 1u64] != 0u8 {
+                it.failed = true
+                fail .InvalidCpioName { offset: name_raw_end - 1u64 }
+            }
+            let name_end: u64 = name_raw_end - 1u64
+            while name_end > name_start && it.data[name_end - 1u64] == 0u8 {
+                name_end -= 1u64
+            }
+
+            let data_start: u64 = name_raw_end
+            if filesize > n - data_start {
+                it.failed = true
+                fail .TruncatedEntry {
+                    offset: data_start,
+                    needed: filesize,
+                    available: n - data_start,
+                }
+            }
+            let data_end: u64 = data_start + filesize
+            it.pos = data_end
+
+            let name_slice: [u8] = it.data[name_start..name_end]
+            if is_trailer_name(name_slice) {
+                it.done = true
+                it.saw_trailer = true
+                return .None
+            }
+
+            .Some(CpioEntryView {
+                format: .Odc,
+                ino: ino.to_u32(),
+                mode: mode.to_u32(),
+                uid: uid.to_u32(),
+                gid: gid.to_u32(),
+                nlink: nlink.to_u32(),
+                mtime,
+                filesize,
+                dev_major: 0u32,
+                dev_minor: dev.to_u32(),
+                rdev_major: 0u32,
+                rdev_minor: rdev.to_u32(),
+                checksum: 0u32,
+                name: name_slice,
+                data: it.data[data_start..data_end],
+            })
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CpioBuilder (Newc `070701`, CRC `070702`, ODC `070707`)
+// ---------------------------------------------------------------------------
+
+/// Entry metadata supplied to `CpioBuilder.append`.
+@derive(Copy, Eq, Show)
+pub struct CpioEntryMeta {
+    /// Inode number.
+    pub ino: u32 = 0u32
+    /// Unix file mode (`S_IFMT | permissions`, defaults to regular file `0o100644`).
+    pub mode: u32 = 0x81A4u32
+    /// Owner user ID.
+    pub uid: u32 = 0u32
+    /// Owner group ID.
+    pub gid: u32 = 0u32
+    /// Number of hard links.
+    pub nlink: u32 = 1u32
+    /// Modification time in Unix seconds.
+    pub mtime: u64 = 0u64
+    /// Device major number (ignored for ODC).
+    pub dev_major: u32 = 0u32
+    /// Device minor number (used as `c_dev` for ODC).
+    pub dev_minor: u32 = 0u32
+    /// Special file rdev major number (ignored for ODC).
+    pub rdev_major: u32 = 0u32
+    /// Special file rdev minor number (used as `c_rdev` for ODC).
+    pub rdev_minor: u32 = 0u32
+}
+
+/// Construct default metadata for a regular file with permission bits `perms` (e.g. `0x1A4` = `0o644`).
+@inline(always)
+pub fn CpioEntryMeta.file(ino: u32, perms: u32) -> CpioEntryMeta {
+    CpioEntryMeta {
+        ino,
+        mode: CpioModeFileType.Regular.to_mode_bits() | (perms & 0x0FFFu32),
+        nlink: 1u32,
+    }
+}
+
+/// Construct default metadata for a directory with permission bits `perms` (e.g. `0x1ED` = `0o755`).
+@inline(always)
+pub fn CpioEntryMeta.dir(ino: u32, perms: u32) -> CpioEntryMeta {
+    CpioEntryMeta {
+        ino,
+        mode: CpioModeFileType.Directory.to_mode_bits() | (perms & 0x0FFFu32),
+        nlink: 2u32,
+    }
+}
+
+/// Construct default metadata for a symbolic link (`0o120777`).
+@inline(always)
+pub fn CpioEntryMeta.symlink(ino: u32) -> CpioEntryMeta {
+    CpioEntryMeta {
+        ino,
+        mode: CpioModeFileType.Symlink.to_mode_bits() | 0x01FFu32,
+        nlink: 1u32,
+    }
+}
+
+/// Write an 8-digit lowercase ASCII hexadecimal `u32` into `out`.
+@inline
+priv fn push_hex_u32(mut out: std.bytes.Bytes, v: u32) {
+    let shift: u32 = 28u32
+    loop {
+        let nib: u8 = ((v >> shift) & 0x0Fu32).to_u8()
+        let ch: u8 = if nib < 10u8 { 48u8 + nib } else { 87u8 + nib }
+        out.push_byte(ch)
+        if shift == 0u32 {
+            break
+        }
+        shift -= 4u32
+    }
+}
+
+/// Write a fixed-width zero-padded ASCII octal integer (`width` digits) into `out`.
+@inline
+priv fn push_oct_zero_padded(mut out: std.bytes.Bytes, v: u64, width: u64) {
+    let i: u64 = width
+    while i > 0u64 {
+        i -= 1u64
+        let digit: u8 = ((v >> (i * 3u64)) & 7u64).to_u8()
+        out.push_byte(48u8 + digit)
+    }
+}
+
+/// Streaming Linux `cpio` archive builder for `Newc` (`070701`), `Crc` (`070702`), and `Odc` (`070707`).
+pub struct CpioBuilder {
+    priv format: CpioFormat
+    priv out: std.bytes.Bytes
+}
+
+/// Create a new `CpioBuilder` targeting `format`.
+pub fn CpioBuilder.new(format: CpioFormat) -> CpioBuilder {
+    CpioBuilder {
+        format,
+        out: std.bytes.Bytes.new(),
+    }
+}
+
+/// Create a new SVR4 Newc (`070701`) `CpioBuilder`.
+pub fn CpioBuilder.new_newc() -> CpioBuilder {
+    CpioBuilder.new(.Newc)
+}
+
+/// Create a new SVR4 CRC (`070702`) `CpioBuilder` with automatic 32-bit checksum generation.
+pub fn CpioBuilder.new_crc() -> CpioBuilder {
+    CpioBuilder.new(.Crc)
+}
+
+/// Create a new Portable ASCII ODC (`070707`) `CpioBuilder`.
+pub fn CpioBuilder.new_odc() -> CpioBuilder {
+    CpioBuilder.new(.Odc)
+}
+
+/// Internal helper that writes a single `cpio` record (regular entry or `TRAILER!!!`).
+priv fn write_cpio_record(
+    mut out: std.bytes.Bytes,
+    format: CpioFormat,
+    name: [u8],
+    meta: CpioEntryMeta,
+    data: [u8],
+) fails { ArchiveError } {
+    if name.len() == 0u64 || slice_contains_byte(name, 0u8) {
+        fail .InvalidFileName { len: name.len() }
+    }
+    let namesize: u64 = name.len() + 1u64
+    let filesize: u64 = data.len()
+
+    match format {
+        .Newc | .Crc => {
+            if namesize > 0xFFFF_FFFFu64 {
+                fail .FieldOverflow { value: namesize, max: 0xFFFF_FFFFu64 }
+            }
+            if filesize > 0xFFFF_FFFFu64 {
+                fail .FieldOverflow { value: filesize, max: 0xFFFF_FFFFu64 }
+            }
+            if meta.mtime > 0xFFFF_FFFFu64 {
+                fail .FieldOverflow { value: meta.mtime, max: 0xFFFF_FFFFu64 }
+            }
+            let check: u32 = if format == .Crc { cpio_checksum(data) } else { 0u32 }
+            if format == .Crc {
+                out.push_str("070702")
+            } else {
+                out.push_str("070701")
+            }
+            push_hex_u32(mut out, meta.ino)
+            push_hex_u32(mut out, meta.mode)
+            push_hex_u32(mut out, meta.uid)
+            push_hex_u32(mut out, meta.gid)
+            push_hex_u32(mut out, meta.nlink)
+            push_hex_u32(mut out, meta.mtime.to_u32())
+            push_hex_u32(mut out, filesize.to_u32())
+            push_hex_u32(mut out, meta.dev_major)
+            push_hex_u32(mut out, meta.dev_minor)
+            push_hex_u32(mut out, meta.rdev_major)
+            push_hex_u32(mut out, meta.rdev_minor)
+            push_hex_u32(mut out, namesize.to_u32())
+            push_hex_u32(mut out, check)
+
+            out.push_bytes(name)
+            out.push_byte(0u8)
+            let npad: u64 = cpio_name_pad(namesize)
+            let k: u64 = 0u64
+            while k < npad {
+                out.push_byte(0u8)
+                k += 1u64
+            }
+
+            out.push_bytes(data)
+            let dpad: u64 = cpio_data_pad(filesize)
+            let m: u64 = 0u64
+            while m < dpad {
+                out.push_byte(0u8)
+                m += 1u64
+            }
+        },
+        .Odc => {
+            if meta.dev_minor.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.dev_minor.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.ino.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.ino.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.mode.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.mode.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.uid.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.uid.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.gid.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.gid.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.nlink.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.nlink.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.rdev_minor.to_u64() > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: meta.rdev_minor.to_u64(), max: CPIO_ODC_MAX_6OCT }
+            }
+            if namesize > CPIO_ODC_MAX_6OCT {
+                fail .FieldOverflow { value: namesize, max: CPIO_ODC_MAX_6OCT }
+            }
+            if meta.mtime > CPIO_ODC_MAX_11OCT {
+                fail .FieldOverflow { value: meta.mtime, max: CPIO_ODC_MAX_11OCT }
+            }
+            if filesize > CPIO_ODC_MAX_11OCT {
+                fail .FieldOverflow { value: filesize, max: CPIO_ODC_MAX_11OCT }
+            }
+
+            out.push_str("070707")
+            push_oct_zero_padded(mut out, meta.dev_minor.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.ino.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.mode.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.uid.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.gid.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.nlink.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.rdev_minor.to_u64(), 6u64)
+            push_oct_zero_padded(mut out, meta.mtime, 11u64)
+            push_oct_zero_padded(mut out, namesize, 6u64)
+            push_oct_zero_padded(mut out, filesize, 11u64)
+
+            out.push_bytes(name)
+            out.push_byte(0u8)
+            out.push_bytes(data)
+        },
+    }
+}
+
+/// Append a single entry to the `cpio` archive.
+///
+/// Rejects `"TRAILER!!!"` as an explicit user entry name; call `CpioBuilder.finish` to emit
+/// the canonical archive trailer.
+pub fn CpioBuilder.append(
+    mut b: CpioBuilder,
+    name: [u8],
+    meta: CpioEntryMeta,
+    data: [u8],
+) fails { ArchiveError } {
+    if is_trailer_name(name) {
+        fail .InvalidFileName { len: name.len() }
+    }
+    write_cpio_record(mut b.out, b.format, name, meta, data)?
+}
+
+/// Append a single entry using a UTF-8 filename string.
+pub fn CpioBuilder.append_str(
+    mut b: CpioBuilder,
+    name: str,
+    meta: CpioEntryMeta,
+    data: [u8],
+) fails { ArchiveError } {
+    b.append(name, meta, data)?
+}
+
+/// Emit the canonical `TRAILER!!!` record (with 4-byte padding for Newc/CRC) and return
+/// the completed archive bytes.
+pub fn CpioBuilder.finish(move b: CpioBuilder) -> Vec<u8> fails { ArchiveError } {
+    let trailer_meta: CpioEntryMeta = CpioEntryMeta {
+        ino: 0u32,
+        mode: 0u32,
+        uid: 0u32,
+        gid: 0u32,
+        nlink: 1u32,
+        mtime: 0u64,
+        dev_major: 0u32,
+        dev_minor: 0u32,
+        rdev_major: 0u32,
+        rdev_minor: 0u32,
+    }
+    write_cpio_record(mut b.out, b.format, "TRAILER!!!", trailer_meta, [])?
+    b.out.into_vec()
+}

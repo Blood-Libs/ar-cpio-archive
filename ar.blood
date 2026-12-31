@@ -1,0 +1,1184 @@
+/// Zero-allocation Unix `ar` archive reader (`ArIter`, `ArEntryView`, `ArSymbolIter`)
+/// and builders (`ArBuilder` for Common / Debian `.deb` & BSD / Darwin, `GnuArBuilder` for GNU SVR4).
+///
+/// Supports all three standard `ar` dialects:
+/// - **Common / Debian `.deb`:** short filenames up to 16 bytes.
+/// - **GNU SVR4 (and Microsoft `.lib`):** trailing `/` short names, `//` extended filename table
+///   (`/\n`, `\n`, or `\0` terminated), `/` 32-bit symbol table, and `/SYM64/` 64-bit symbol table.
+/// - **BSD / Darwin:** `#1/<len>` inline NUL-padded extended filenames, `__.SYMDEF`, and
+///   `__.SYMDEF SORTED` symbol tables.
+namespace ar_cpio_archive
+
+/// Byte length of the global `ar` magic header (`!<arch>\n`).
+pub const AR_GLOBAL_HEADER_LEN: u64 = 8u64
+
+/// Byte length of every Unix `ar` entry header.
+pub const AR_ENTRY_HEADER_LEN: u64 = 60u64
+
+/// Big-endian 64-bit encoding of `"!<arch>\n"`.
+priv const AR_GLOBAL_MAGIC_BE: u64 = 0x213C_6172_6368_3E0Au64
+
+/// Maximum representable file size in a 10-digit decimal `ar` header field.
+pub const AR_MAX_SIZE: u64 = 9_999_999_999u64
+
+/// Maximum representable Unix timestamp in a 12-digit decimal `ar` header field.
+pub const AR_MAX_MTIME: u64 = 999_999_999_999u64
+
+/// Maximum representable mode bits in an 8-digit octal `ar` header field (`0o77777777`).
+pub const AR_MAX_MODE: u32 = 0x00FF_FFFFu32
+
+// ---------------------------------------------------------------------------
+// Variant & Symbol Table Enums
+// ---------------------------------------------------------------------------
+
+/// Unix `ar` archive dialect detected during iteration or selected for writing.
+@derive(Copy, Eq, Show)
+pub enum ArVariant {
+    /// Common format (e.g. Debian `.deb`), short filenames up to 16 bytes.
+    Common
+    /// GNU SVR4 format (Linux, Windows `.lib`), `/` trailing slash and `//` long-name table.
+    Gnu
+    /// BSD / Darwin format (macOS, FreeBSD), `#1/<len>` inline extended filenames.
+    Bsd
+}
+
+/// Kind of symbol lookup table encountered inside a Unix `ar` archive.
+@derive(Copy, Eq, Show)
+pub enum ArSymbolTableKind {
+    /// No symbol lookup table has been encountered yet.
+    None
+    /// GNU SVR4 32-bit big-endian symbol table (`/`).
+    Gnu32
+    /// GNU SVR4 64-bit big-endian symbol table (`/SYM64/`).
+    Gnu64
+    /// BSD / Darwin little-endian ranlib symbol table (`__.SYMDEF`).
+    Bsd
+    /// Sorted BSD / Darwin little-endian ranlib symbol table (`__.SYMDEF SORTED`).
+    BsdSorted
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc ASCII & Slice Helpers
+// ---------------------------------------------------------------------------
+
+@inline(always)
+priv fn slice_eq_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+@inline(always)
+priv fn slice_contains_byte(s: [u8], target: u8) -> bool {
+    let i: u64 = 0u64
+    let n: u64 = s.len()
+    while i < n {
+        if s[i] == target {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+@inline(always)
+priv fn is_gnu_sym64_id(raw: [u8]) -> bool {
+    // "/SYM64/"
+    raw.len() == 7u64
+        && raw[0u64] == 47u8
+        && raw[1u64] == 83u8
+        && raw[2u64] == 89u8
+        && raw[3u64] == 77u8
+        && raw[4u64] == 54u8
+        && raw[5u64] == 52u8
+        && raw[6u64] == 47u8
+}
+
+@inline(always)
+priv fn is_bsd_symdef_id(raw: [u8]) -> bool {
+    // "__.SYMDEF"
+    raw.len() == 9u64
+        && raw[0u64] == 95u8
+        && raw[1u64] == 95u8
+        && raw[2u64] == 46u8
+        && raw[3u64] == 83u8
+        && raw[4u64] == 89u8
+        && raw[5u64] == 77u8
+        && raw[6u64] == 68u8
+        && raw[7u64] == 69u8
+        && raw[8u64] == 70u8
+}
+
+@inline(always)
+priv fn is_bsd_symdef_sorted_id(raw: [u8]) -> bool {
+    // "__.SYMDEF SORTED"
+    raw.len() == 16u64
+        && raw[0u64] == 95u8
+        && raw[1u64] == 95u8
+        && raw[2u64] == 46u8
+        && raw[3u64] == 83u8
+        && raw[4u64] == 89u8
+        && raw[5u64] == 77u8
+        && raw[6u64] == 68u8
+        && raw[7u64] == 69u8
+        && raw[8u64] == 70u8
+        && raw[9u64] == 32u8
+        && raw[10u64] == 83u8
+        && raw[11u64] == 79u8
+        && raw[12u64] == 82u8
+        && raw[13u64] == 84u8
+        && raw[14u64] == 69u8
+        && raw[15u64] == 68u8
+}
+
+/// Parse a right-space-padded ASCII decimal field in `data[start..start + len]`.
+@inline
+priv fn parse_ar_dec_u64(
+    data: [u8],
+    start: u64,
+    len: u64,
+    allow_empty: bool,
+    allow_minus_one: bool,
+) -> u64 fails { ArchiveError } {
+    let end: u64 = start + len
+    while end > start && data[end - 1u64] == 32u8 {
+        end -= 1u64
+    }
+    if end == start {
+        if allow_empty {
+            return 0u64
+        }
+        fail .InvalidNumberField { offset: start }
+    }
+    if allow_minus_one && end - start == 2u64 && data[start] == 45u8 && data[start + 1u64] == 49u8 {
+        return 0u64
+    }
+    let acc: u64 = 0u64
+    let i: u64 = start
+    while i < end {
+        let ch: u8 = data[i]
+        if ch < 48u8 || ch > 57u8 {
+            fail .InvalidNumberField { offset: i }
+        }
+        let digit: u64 = (ch - 48u8).to_u64()
+        if acc > 1_844_674_407_370_955_161u64 {
+            fail .InvalidNumberField { offset: i }
+        }
+        let next: u64 = acc * 10u64
+        if digit > std.u64.MAX - next {
+            fail .InvalidNumberField { offset: i }
+        }
+        acc = next + digit
+        i += 1u64
+    }
+    acc
+}
+
+/// Parse a right-space-padded ASCII decimal `u32` field in `data[start..start + len]`.
+@inline
+priv fn parse_ar_dec_u32(
+    data: [u8],
+    start: u64,
+    len: u64,
+    allow_empty: bool,
+) -> u32 fails { ArchiveError } {
+    let v: u64 = parse_ar_dec_u64(data, start, len, allow_empty, false)?
+    if v > 0xFFFF_FFFFu64 {
+        fail .InvalidNumberField { offset: start }
+    }
+    v.to_u32()
+}
+
+/// Parse a right-space-padded ASCII octal `u32` field in `data[start..start + len]`
+/// (accepting an optional `"0o"` prefix for compatibility with `rust-ar`).
+@inline
+priv fn parse_ar_oct_u32(data: [u8], start: u64, len: u64) -> u32 fails { ArchiveError } {
+    let end: u64 = start + len
+    while end > start && data[end - 1u64] == 32u8 {
+        end -= 1u64
+    }
+    let i: u64 = start
+    if end - i >= 2u64 && data[i] == 48u8 && data[i + 1u64] == 111u8 {
+        i += 2u64
+    }
+    if i >= end {
+        fail .InvalidNumberField { offset: start }
+    }
+    let acc: u64 = 0u64
+    while i < end {
+        let ch: u8 = data[i]
+        if ch < 48u8 || ch > 55u8 {
+            fail .InvalidNumberField { offset: i }
+        }
+        acc = (acc << 3u64) | (ch - 48u8).to_u64()
+        if acc > 0xFFFF_FFFFu64 {
+            fail .InvalidNumberField { offset: i }
+        }
+        i += 1u64
+    }
+    acc.to_u32()
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc ArEntryView & ArIter (@derive(Copy))
+// ---------------------------------------------------------------------------
+
+/// Zero-copy view of a single member entry yielded by `ArIter`.
+///
+/// Both `identifier` (resolved through GNU `//` or BSD `#1/<len>`) and `data` borrow directly
+/// from the input archive slice with zero heap allocations.
+@derive(Copy)
+pub struct ArEntryView {
+    /// Resolved member identifier bytes (without trailing `/` or BSD NUL padding).
+    pub identifier: [u8]
+    /// Last modification timestamp in Unix seconds.
+    pub mtime: u64
+    /// Owner user ID.
+    pub uid: u32
+    /// Owner group ID.
+    pub gid: u32
+    /// Unix file mode bits.
+    pub mode: u32
+    /// Actual payload byte length (excluding BSD `#1/<len>` inline filename bytes).
+    pub size: u64
+    /// Zero-copy slice over the entry's payload bytes.
+    pub data: [u8]
+}
+
+/// Zero-allocation `@derive(Copy)` streaming iterator over a Unix `ar` archive buffer `[u8]`.
+///
+/// Automatically detects `Common`, `Gnu`, and `Bsd` variants, resolves GNU `//` long filenames
+/// by keeping `gnu_names: [u8]` directly inside the iterator, resolves BSD `#1/<len>` inline
+/// filenames, and skips special metadata tables (`//`, `/`, `/SYM64/`, `__.SYMDEF`,
+/// `__.SYMDEF SORTED`) while preserving the symbol table slice for `ArIter.symbols`.
+@derive(Copy)
+pub struct ArIter {
+    priv data: [u8]
+    priv pos: u64
+    priv variant: ArVariant
+    priv gnu_names_start: u64
+    priv gnu_names_end: u64
+    priv has_gnu_names: bool
+    priv symtab_start: u64
+    priv symtab_end: u64
+    priv symtab_kind: ArSymbolTableKind
+    priv needs_padding: bool
+    priv started: bool
+    priv failed: bool
+}
+
+/// Construct a new zero-allocation `ArIter` over `data`.
+///
+/// The global `!<arch>\n` magic header is validated immediately on creation.
+@inline
+pub fn ArIter.new(data: [u8]) -> ArIter fails { ArchiveError } {
+    if data.len() < AR_GLOBAL_HEADER_LEN {
+        fail .TruncatedHeader { offset: 0u64, needed: AR_GLOBAL_HEADER_LEN, available: data.len() }
+    }
+    if std.bytes.load_u64_be(data, 0u64) != AR_GLOBAL_MAGIC_BE {
+        fail .InvalidMagic { offset: 0u64 }
+    }
+    ArIter {
+        data,
+        pos: AR_GLOBAL_HEADER_LEN,
+        variant: .Common,
+        gnu_names_start: 0u64,
+        gnu_names_end: 0u64,
+        has_gnu_names: false,
+        symtab_start: 0u64,
+        symtab_end: 0u64,
+        symtab_kind: .None,
+        needs_padding: false,
+        started: true,
+        failed: false,
+    }
+}
+
+/// Return the archive variant detected so far (`Common`, `Gnu`, or `Bsd`).
+@inline(always)
+pub fn ArIter.variant(it: ArIter) -> ArVariant {
+    it.variant
+}
+
+/// Return the zero-copy GNU `//` long-filename table slice encountered so far (empty if none).
+@inline(always)
+pub fn ArIter.gnu_names(it: ArIter) -> [u8] {
+    it.data[it.gnu_names_start..it.gnu_names_end]
+}
+
+/// Return the kind of symbol table encountered so far (`None` if none seen yet).
+@inline(always)
+pub fn ArIter.symbol_table_kind(it: ArIter) -> ArSymbolTableKind {
+    it.symtab_kind
+}
+
+/// Return the raw byte slice of the symbol table encountered so far (empty if none).
+@inline(always)
+pub fn ArIter.symbol_table_bytes(it: ArIter) -> [u8] {
+    it.data[it.symtab_start..it.symtab_end]
+}
+
+/// Create a zero-allocation `ArSymbolIter` over the symbol table seen so far.
+///
+/// If the archive has not yet passed its symbol table entry, returns an empty iterator.
+@inline
+pub fn ArIter.symbols(it: ArIter) -> ArSymbolIter fails { ArchiveError } {
+    ArSymbolIter.new(it.symtab_kind, it.data[it.symtab_start..it.symtab_end])?
+}
+
+/// Zero-allocation scan of a Unix `ar` archive to locate and return its symbol table iterator.
+///
+/// Returns an empty `ArSymbolIter` if the archive contains no symbol lookup table.
+pub fn scan_ar_symbols(data: [u8]) -> ArSymbolIter fails { ArchiveError } {
+    let it: ArIter = ArIter.new(data)?
+    loop {
+        if it.symbol_table_kind() != .None {
+            return it.symbols()?
+        }
+        match it.next()? {
+            .Some(_) => {},
+            .None => return it.symbols()?,
+        }
+    }
+}
+
+/// Advance the iterator and return the next regular member entry, or `.None` at EOF.
+///
+/// Special tables (`//`, `/`, `/SYM64/`, `__.SYMDEF`, `__.SYMDEF SORTED`) are consumed
+/// transparently and recorded on the iterator so long filenames and symbols are resolved
+/// with zero heap allocations.
+pub fn ArIter.next(mut it: ArIter) -> Option<ArEntryView> fails { ArchiveError } {
+    if it.failed || !it.started {
+        return .None
+    }
+    let n: u64 = it.data.len()
+
+    loop {
+        let p: u64 = it.pos
+        if it.needs_padding {
+            if p >= n {
+                // Permit odd-sized final entry without trailing '\n' (matches rust-ar).
+                it.needs_padding = false
+                return .None
+            }
+            let pad_byte: u8 = it.data[p]
+            if pad_byte != 10u8 {
+                it.failed = true
+                fail .InvalidPaddingByte { offset: p, found: pad_byte }
+            }
+            p += 1u64
+            it.pos = p
+            it.needs_padding = false
+        }
+
+        if p >= n {
+            return .None
+        }
+        if n - p < AR_ENTRY_HEADER_LEN {
+            it.failed = true
+            fail .TruncatedHeader { offset: p, needed: AR_ENTRY_HEADER_LEN, available: n - p }
+        }
+
+        // Verify mandatory 2-byte end marker "`\n" (0x60 0x0A) at header bytes [58..60].
+        if it.data[p + 58u64] != 96u8 || it.data[p + 59u64] != 10u8 {
+            it.failed = true
+            fail .InvalidHeaderTerminator { offset: p + 58u64 }
+        }
+
+        // Trim right-padded ASCII spaces from identifier [0..16].
+        let id_end: u64 = p + 16u64
+        while id_end > p && it.data[id_end - 1u64] == 32u8 {
+            id_end -= 1u64
+        }
+        let raw_id_len: u64 = id_end - p
+
+        // Parse entry raw payload size [48..58] and bounds-check against buffer.
+        let raw_size: u64 = parse_ar_dec_u64(it.data, p + 48u64, 10u64, false, false) catch {
+            ArchiveError.InvalidNumberField { offset } => {
+                it.failed = true
+                fail .InvalidNumberField { offset }
+            },
+            _ => ?,
+        }
+        let payload_start: u64 = p + AR_ENTRY_HEADER_LEN
+        if raw_size > n - payload_start {
+            it.failed = true
+            fail .TruncatedEntry {
+                offset: payload_start,
+                needed: raw_size,
+                available: n - payload_start,
+            }
+        }
+        let payload_end: u64 = payload_start + raw_size
+        let odd_size: bool = (raw_size & 1u64) != 0u64
+
+        // Handle GNU special entries & long-filename references (identifier starts with '/').
+        let id_slice_start: u64 = p
+        let id_slice_end: u64 = id_end
+        let is_gnu_ref: bool = false
+        if it.variant != .Bsd && raw_id_len > 0u64 && it.data[p] == 47u8 {
+            it.variant = .Gnu
+            if raw_id_len == 1u64 {
+                // "/" — GNU 32-bit symbol lookup table
+                it.symtab_start = payload_start
+                it.symtab_end = payload_end
+                it.symtab_kind = .Gnu32
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+            if raw_id_len == 2u64 && it.data[p + 1u64] == 47u8 {
+                // "//" — GNU extended filename string table
+                it.gnu_names_start = payload_start
+                it.gnu_names_end = payload_end
+                it.has_gnu_names = true
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+            if is_gnu_sym64_id(it.data[p..id_end]) {
+                // "/SYM64/" — GNU 64-bit symbol lookup table
+                it.symtab_start = payload_start
+                it.symtab_end = payload_end
+                it.symtab_kind = .Gnu64
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+            // "/<offset>" — reference into GNU "//" name table
+            let name_off: u64 = parse_ar_dec_u64(it.data, p + 1u64, 15u64, false, false) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            let table_len: u64 = it.gnu_names_end - it.gnu_names_start
+            if !it.has_gnu_names || name_off >= table_len {
+                it.failed = true
+                fail .InvalidGnuNameOffset { offset: p, name_offset: name_off }
+            }
+            let name_abs_start: u64 = it.gnu_names_start + name_off
+            let name_abs_end: u64 = name_abs_start
+            while name_abs_end < it.gnu_names_end {
+                let ch: u8 = it.data[name_abs_end]
+                if ch == 47u8 || ch == 10u8 || ch == 0u8 {
+                    break
+                }
+                name_abs_end += 1u64
+            }
+            id_slice_start = name_abs_start
+            id_slice_end = name_abs_end
+            is_gnu_ref = true
+        } else if it.variant != .Bsd && raw_id_len > 0u64 && it.data[id_end - 1u64] == 47u8 {
+            it.variant = .Gnu
+            id_slice_end = id_end - 1u64
+        }
+
+        // Parse metadata fields: mtime [16..28], uid [28..34], gid [34..40], mode [40..48].
+        let is_gnu: bool = it.variant == .Gnu
+        let mtime: u64 = parse_ar_dec_u64(it.data, p + 16u64, 12u64, is_gnu, true) catch {
+            ArchiveError.InvalidNumberField { offset } => {
+                it.failed = true
+                fail .InvalidNumberField { offset }
+            },
+            _ => ?,
+        }
+        let uid: u32 = parse_ar_dec_u32(it.data, p + 28u64, 6u64, is_gnu) catch {
+            ArchiveError.InvalidNumberField { offset } => {
+                it.failed = true
+                fail .InvalidNumberField { offset }
+            },
+            _ => ?,
+        }
+        let gid: u32 = parse_ar_dec_u32(it.data, p + 34u64, 6u64, is_gnu) catch {
+            ArchiveError.InvalidNumberField { offset } => {
+                it.failed = true
+                fail .InvalidNumberField { offset }
+            },
+            _ => ?,
+        }
+        let mode: u32 = parse_ar_oct_u32(it.data, p + 40u64, 8u64) catch {
+            ArchiveError.InvalidNumberField { offset } => {
+                it.failed = true
+                fail .InvalidNumberField { offset }
+            },
+            _ => ?,
+        }
+
+        // Handle BSD "#1/<len>" extended inline filename and BSD symbol tables.
+        let data_start: u64 = payload_start
+        let entry_size: u64 = raw_size
+        if !is_gnu_ref && it.variant != .Gnu && raw_id_len >= 3u64
+            && it.data[p] == 35u8 && it.data[p + 1u64] == 49u8 && it.data[p + 2u64] == 47u8 {
+            it.variant = .Bsd
+            let bsd_len: u64 = parse_ar_dec_u64(it.data, p + 3u64, 13u64, false, false) catch {
+                ArchiveError.InvalidNumberField { offset } => {
+                    it.failed = true
+                    fail .InvalidNumberField { offset }
+                },
+                _ => ?,
+            }
+            if raw_size < bsd_len {
+                it.failed = true
+                fail .InvalidBsdNameLength { offset: p, name_len: bsd_len, entry_size: raw_size }
+            }
+            let bsd_name_end: u64 = payload_start + bsd_len
+            let trimmed_end: u64 = bsd_name_end
+            while trimmed_end > payload_start && it.data[trimmed_end - 1u64] == 0u8 {
+                trimmed_end -= 1u64
+            }
+            id_slice_start = payload_start
+            id_slice_end = trimmed_end
+            data_start = bsd_name_end
+            entry_size = raw_size - bsd_len
+            if is_bsd_symdef_id(it.data[id_slice_start..id_slice_end]) {
+                it.symtab_start = data_start
+                it.symtab_end = payload_end
+                it.symtab_kind = .Bsd
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+            if is_bsd_symdef_sorted_id(it.data[id_slice_start..id_slice_end]) {
+                it.symtab_start = data_start
+                it.symtab_end = payload_end
+                it.symtab_kind = .BsdSorted
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+        } else if !is_gnu_ref && it.variant != .Gnu {
+            if is_bsd_symdef_id(it.data[id_slice_start..id_slice_end]) {
+                it.variant = .Bsd
+                it.symtab_start = payload_start
+                it.symtab_end = payload_end
+                it.symtab_kind = .Bsd
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+            if is_bsd_symdef_sorted_id(it.data[id_slice_start..id_slice_end]) {
+                it.variant = .Bsd
+                it.symtab_start = payload_start
+                it.symtab_end = payload_end
+                it.symtab_kind = .BsdSorted
+                it.pos = payload_end
+                it.needs_padding = odd_size
+                continue
+            }
+        }
+
+        it.pos = payload_end
+        it.needs_padding = odd_size
+        return .Some(ArEntryView {
+            identifier: it.data[id_slice_start..id_slice_end],
+            mtime,
+            uid,
+            gid,
+            mode,
+            size: entry_size,
+            data: it.data[data_start..payload_end],
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Alloc Symbol Table Iterator (GNU `/`, GNU `/SYM64/`, BSD `__.SYMDEF`)
+// ---------------------------------------------------------------------------
+
+/// Zero-copy view of one symbol entry from a Unix `ar` symbol lookup table.
+@derive(Copy)
+pub struct ArSymbolView {
+    /// NUL-stripped symbol name bytes.
+    pub name: [u8]
+    /// Byte offset of the owning member's 60-byte header inside the archive.
+    pub member_offset: u64
+}
+
+/// Zero-allocation `@derive(Copy)` iterator over symbols in a GNU (`/`, `/SYM64/`) or
+/// BSD (`__.SYMDEF`, `__.SYMDEF SORTED`) symbol lookup table.
+@derive(Copy)
+pub struct ArSymbolIter {
+    priv kind: ArSymbolTableKind
+    priv data: [u8]
+    priv count: u64
+    priv index: u64
+    priv str_pos: u64
+    priv str_end: u64
+}
+
+/// Parse the header of a symbol lookup table and return a zero-allocation `ArSymbolIter`.
+pub fn ArSymbolIter.new(kind: ArSymbolTableKind, data: [u8]) -> ArSymbolIter fails { ArchiveError } {
+    let n: u64 = data.len()
+    match kind {
+        .None => ArSymbolIter {
+            kind: .None,
+            data,
+            count: 0u64,
+            index: 0u64,
+            str_pos: 0u64,
+            str_end: 0u64,
+        },
+        .Gnu32 => {
+            if n < 4u64 {
+                fail .InvalidSymbolTable { offset: 0u64 }
+            }
+            let count: u64 = std.bytes.load_u32_be(data, 0u64).to_u64()
+            let table_bytes: u64 = count * 4u64
+            if table_bytes > n - 4u64 {
+                fail .InvalidSymbolTable { offset: 4u64 }
+            }
+            ArSymbolIter {
+                kind: .Gnu32,
+                data,
+                count,
+                index: 0u64,
+                str_pos: 4u64 + table_bytes,
+                str_end: n,
+            }
+        },
+        .Gnu64 => {
+            if n < 8u64 {
+                fail .InvalidSymbolTable { offset: 0u64 }
+            }
+            let count: u64 = std.bytes.load_u64_be(data, 0u64)
+            if count > (n - 8u64) / 8u64 {
+                fail .InvalidSymbolTable { offset: 8u64 }
+            }
+            let table_bytes: u64 = count * 8u64
+            ArSymbolIter {
+                kind: .Gnu64,
+                data,
+                count,
+                index: 0u64,
+                str_pos: 8u64 + table_bytes,
+                str_end: n,
+            }
+        },
+        .Bsd | .BsdSorted => {
+            if n < 8u64 {
+                fail .InvalidSymbolTable { offset: 0u64 }
+            }
+            let ranlib_bytes: u64 = std.bytes.load_u32_le(data, 0u64).to_u64()
+            if (ranlib_bytes & 7u64) != 0u64 || ranlib_bytes > n - 8u64 {
+                fail .InvalidSymbolTable { offset: 4u64 }
+            }
+            let count: u64 = ranlib_bytes / 8u64
+            let str_len_off: u64 = 4u64 + ranlib_bytes
+            let str_len: u64 = std.bytes.load_u32_le(data, str_len_off).to_u64()
+            let str_start: u64 = str_len_off + 4u64
+            if str_len > n - str_start {
+                fail .InvalidSymbolTable { offset: str_len_off }
+            }
+            ArSymbolIter {
+                kind,
+                data,
+                count,
+                index: 0u64,
+                str_pos: str_start,
+                str_end: str_start + str_len,
+            }
+        },
+    }
+}
+
+/// Total number of symbols declared in the symbol lookup table.
+@inline(always)
+pub fn ArSymbolIter.len(it: ArSymbolIter) -> u64 {
+    it.count
+}
+
+/// Remaining unread symbols in this iterator.
+@inline(always)
+pub fn ArSymbolIter.remaining(it: ArSymbolIter) -> u64 {
+    it.count - it.index
+}
+
+/// Yield the next `ArSymbolView`, or `.None` when all symbols have been read.
+pub fn ArSymbolIter.next(mut it: ArSymbolIter) -> Option<ArSymbolView> fails { ArchiveError } {
+    if it.index >= it.count {
+        return .None
+    }
+    let idx: u64 = it.index
+    match it.kind {
+        .None => .None,
+        .Gnu32 => {
+            let member_offset: u64 = std.bytes.load_u32_be(it.data, 4u64 + idx * 4u64).to_u64()
+            let s: u64 = it.str_pos
+            if s > it.str_end {
+                fail .InvalidSymbolTable { offset: s }
+            }
+            let e: u64 = s
+            while e < it.str_end && it.data[e] != 0u8 {
+                e += 1u64
+            }
+            it.index = idx + 1u64
+            it.str_pos = if e < it.str_end { e + 1u64 } else { it.str_end }
+            .Some(ArSymbolView { name: it.data[s..e], member_offset })
+        },
+        .Gnu64 => {
+            let member_offset: u64 = std.bytes.load_u64_be(it.data, 8u64 + idx * 8u64)
+            let s: u64 = it.str_pos
+            if s > it.str_end {
+                fail .InvalidSymbolTable { offset: s }
+            }
+            let e: u64 = s
+            while e < it.str_end && it.data[e] != 0u8 {
+                e += 1u64
+            }
+            it.index = idx + 1u64
+            it.str_pos = if e < it.str_end { e + 1u64 } else { it.str_end }
+            .Some(ArSymbolView { name: it.data[s..e], member_offset })
+        },
+        .Bsd | .BsdSorted => {
+            let pair_off: u64 = 4u64 + idx * 8u64
+            let str_off: u64 = std.bytes.load_u32_le(it.data, pair_off).to_u64()
+            let member_offset: u64 = std.bytes.load_u32_le(it.data, pair_off + 4u64).to_u64()
+            let str_table_len: u64 = it.str_end - it.str_pos
+            if str_off > str_table_len {
+                fail .InvalidSymbolTable { offset: pair_off }
+            }
+            let s: u64 = it.str_pos + str_off
+            let e: u64 = s
+            while e < it.str_end && it.data[e] != 0u8 {
+                e += 1u64
+            }
+            it.index = idx + 1u64
+            .Some(ArSymbolView { name: it.data[s..e], member_offset })
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Owned ArHeader & Formatting Helpers
+// ---------------------------------------------------------------------------
+
+/// Owned Unix `ar` member header metadata used when constructing archives.
+pub struct ArHeader {
+    /// Member filename bytes.
+    pub identifier: Vec<u8>
+    /// Last modification timestamp in Unix seconds.
+    pub mtime: u64
+    /// Owner user ID.
+    pub uid: u32
+    /// Owner group ID.
+    pub gid: u32
+    /// Unix file mode bits.
+    pub mode: u32
+    /// Payload size in bytes.
+    pub size: u64
+}
+
+/// Construct an `ArHeader` from raw identifier bytes and payload size (other fields zeroed).
+pub fn ArHeader.new(identifier: [u8], size: u64) -> ArHeader {
+    let id: Vec<u8> = Vec.with_capacity<u8>(identifier.len())
+    let i: u64 = 0u64
+    while i < identifier.len() {
+        id.push(identifier[i])
+        i += 1u64
+    }
+    ArHeader {
+        identifier: move id,
+        mtime: 0u64,
+        uid: 0u32,
+        gid: 0u32,
+        mode: 0x81A4u32, // 0o100644
+        size,
+    }
+}
+
+/// Construct an `ArHeader` from a UTF-8 filename string and payload size.
+pub fn ArHeader.from_str(name: str, size: u64) -> ArHeader {
+    ArHeader.new(name, size)
+}
+
+/// Construct an `ArHeader` with full metadata fields.
+pub fn ArHeader.with_meta(
+    identifier: [u8],
+    mtime: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    size: u64,
+) -> ArHeader {
+    let h: ArHeader = ArHeader.new(identifier, size)
+    h.mtime = mtime
+    h.uid = uid
+    h.gid = gid
+    h.mode = mode
+    h
+}
+
+/// Push an unsigned decimal integer left-aligned into a fixed-width space-padded ASCII field,
+/// truncating to `width` bytes if longer (matching `rust-ar` `{:<6.6}` for uid/gid).
+priv fn push_dec_padded(mut out: std.bytes.Bytes, value: u64, width: u64) {
+    let digits: [u8; 20] = [0u8; 20]
+    let count: u64 = 0u64
+    if value == 0u64 {
+        digits[0u64] = 48u8
+        count = 1u64
+    } else {
+        let v: u64 = value
+        while v > 0u64 {
+            digits[count] = (48u64 + (v % 10u64)).to_u8()
+            v = v / 10u64
+            count += 1u64
+        }
+    }
+    let emit: u64 = if count < width { count } else { width }
+    let i: u64 = 0u64
+    while i < emit {
+        out.push_byte(digits[count - 1u64 - i])
+        i += 1u64
+    }
+    let pad: u64 = width - emit
+    let j: u64 = 0u64
+    while j < pad {
+        out.push_byte(32u8)
+        j += 1u64
+    }
+}
+
+/// Push an unsigned octal integer left-aligned into a fixed-width space-padded ASCII field.
+priv fn push_oct_padded(mut out: std.bytes.Bytes, value: u32, width: u64) {
+    let digits: [u8; 11] = [0u8; 11]
+    let count: u64 = 0u64
+    if value == 0u32 {
+        digits[0u64] = 48u8
+        count = 1u64
+    } else {
+        let v: u32 = value
+        while v > 0u32 {
+            digits[count] = (48u32 + (v & 7u32)).to_u8()
+            v = v >> 3u32
+            count += 1u64
+        }
+    }
+    let emit: u64 = if count < width { count } else { width }
+    let i: u64 = 0u64
+    while i < emit {
+        out.push_byte(digits[count - 1u64 - i])
+        i += 1u64
+    }
+    let pad: u64 = width - emit
+    let j: u64 = 0u64
+    while j < pad {
+        out.push_byte(32u8)
+        j += 1u64
+    }
+}
+
+/// Push the common 44-byte trailing portion of an `ar` entry header (`mtime..terminator`).
+priv fn push_ar_header_tail(
+    mut out: std.bytes.Bytes,
+    mtime: u64,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+    raw_size: u64,
+) fails { ArchiveError } {
+    if raw_size > AR_MAX_SIZE {
+        fail .FieldOverflow { value: raw_size, max: AR_MAX_SIZE }
+    }
+    let capped_mtime: u64 = if mtime > AR_MAX_MTIME { AR_MAX_MTIME } else { mtime }
+    let capped_mode: u32 = mode & AR_MAX_MODE
+    push_dec_padded(mut out, capped_mtime, 12u64)
+    push_dec_padded(mut out, uid.to_u64(), 6u64)
+    push_dec_padded(mut out, gid.to_u64(), 6u64)
+    push_oct_padded(mut out, capped_mode, 8u64)
+    push_dec_padded(mut out, raw_size, 10u64)
+    out.push_byte(96u8) // '`'
+    out.push_byte(10u8) // '\n'
+}
+
+// ---------------------------------------------------------------------------
+// ArBuilder (Common / Debian `.deb` and BSD / Darwin `#1/<len>`)
+// ---------------------------------------------------------------------------
+
+/// Streaming Unix `ar` archive builder supporting **Common** (Debian `.deb`) and **BSD / Darwin**
+/// (`#1/<len>` extended filenames with 4-byte NUL padding).
+pub struct ArBuilder {
+    priv out: std.bytes.Bytes
+    priv strict_common: bool
+}
+
+/// Create a new `ArBuilder` using Common headers for short names (`<= 16` B without spaces)
+/// and BSD `#1/<len>` headers automatically when a name exceeds 16 bytes or contains a space.
+pub fn ArBuilder.new() -> ArBuilder {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("!<arch>\n")
+    ArBuilder { out: move out, strict_common: false }
+}
+
+/// Create a strict **Common** (Debian `.deb`) `ArBuilder` that rejects names `> 16` bytes
+/// or containing ASCII spaces.
+pub fn ArBuilder.new_common() -> ArBuilder {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("!<arch>\n")
+    ArBuilder { out: move out, strict_common: true }
+}
+
+/// Create a **BSD / Darwin** `ArBuilder` (alias for `ArBuilder.new()`).
+pub fn ArBuilder.new_bsd() -> ArBuilder {
+    ArBuilder.new()
+}
+
+/// Append a member with explicit `ArHeader` metadata and payload bytes.
+pub fn ArBuilder.append(mut b: ArBuilder, header: ArHeader, data: [u8]) fails { ArchiveError } {
+    if header.size != data.len() {
+        fail .SizeMismatch { header_size: header.size, actual_size: data.len() }
+    }
+    let name: [u8] = header.identifier.view_of()
+    if name.len() == 0u64 || slice_contains_byte(name, 0u8) {
+        fail .InvalidFileName { len: name.len() }
+    }
+    let needs_bsd: bool = name.len() > 16u64 || slice_contains_byte(name, 32u8)
+    if needs_bsd {
+        if b.strict_common {
+            fail .InvalidFileName { len: name.len() }
+        }
+        let pad_len: u64 = (4u64 - (name.len() & 3u64)) & 3u64
+        let padded_name_len: u64 = name.len() + pad_len
+        if padded_name_len > 9_999_999_999_999u64 {
+            fail .InvalidFileName { len: name.len() }
+        }
+        let total_size: u64 = data.len() + padded_name_len
+        b.out.push_str("#1/")
+        push_dec_padded(mut b.out, padded_name_len, 13u64)
+        push_ar_header_tail(mut b.out, header.mtime, header.uid, header.gid, header.mode, total_size)?
+        b.out.push_bytes(name)
+        let k: u64 = 0u64
+        while k < pad_len {
+            b.out.push_byte(0u8)
+            k += 1u64
+        }
+        b.out.push_bytes(data)
+        if (total_size & 1u64) != 0u64 {
+            b.out.push_byte(10u8)
+        }
+    } else {
+        b.out.push_bytes(name)
+        let sp: u64 = 16u64 - name.len()
+        let k: u64 = 0u64
+        while k < sp {
+            b.out.push_byte(32u8)
+            k += 1u64
+        }
+        push_ar_header_tail(mut b.out, header.mtime, header.uid, header.gid, header.mode, data.len())?
+        b.out.push_bytes(data)
+        if (data.len() & 1u64) != 0u64 {
+            b.out.push_byte(10u8)
+        }
+    }
+}
+
+/// Append a member using raw filename bytes and default metadata (`mode = 0o100644`).
+pub fn ArBuilder.append_bytes(mut b: ArBuilder, name: [u8], data: [u8]) fails { ArchiveError } {
+    let hdr: ArHeader = ArHeader.new(name, data.len())
+    b.append(hdr, data)?
+}
+
+/// Append a member using a UTF-8 filename string and default metadata (`mode = 0o100644`).
+pub fn ArBuilder.append_str(mut b: ArBuilder, name: str, data: [u8]) fails { ArchiveError } {
+    let hdr: ArHeader = ArHeader.from_str(name, data.len())
+    b.append(hdr, data)?
+}
+
+/// Borrow the accumulated archive bytes so far.
+pub fn ArBuilder.as_bytes(b: ArBuilder) -> [u8] {
+    b.out.view_of()
+}
+
+/// Consume the builder and return the completed Unix `ar` archive bytes.
+pub fn ArBuilder.finish(move b: ArBuilder) -> Vec<u8> {
+    b.out.into_vec()
+}
+
+// ---------------------------------------------------------------------------
+// GnuArBuilder (GNU SVR4 with Automatic `//` Extended Filename Table)
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+priv struct GnuPendingEntry {
+    priv name_start: u64
+    priv name_len: u64
+    priv data_start: u64
+    priv data_len: u64
+    priv mtime: u64
+    priv uid: u32
+    priv gid: u32
+    priv mode: u32
+}
+
+/// GNU SVR4 `ar` archive builder.
+///
+/// Automatically synthesizes the `//` extended filename string table (deduplicating repeated
+/// long names and maintaining 2-byte alignment) whenever any appended member has a filename
+/// longer than 15 bytes or containing an ASCII space (`0x20`).
+pub struct GnuArBuilder {
+    priv names_buf: std.bytes.Bytes
+    priv payloads_buf: std.bytes.Bytes
+    priv entries: Vec<GnuPendingEntry>
+}
+
+/// Create a new empty `GnuArBuilder`.
+pub fn GnuArBuilder.new() -> GnuArBuilder {
+    GnuArBuilder {
+        names_buf: std.bytes.Bytes.new(),
+        payloads_buf: std.bytes.Bytes.new(),
+        entries: [],
+    }
+}
+
+/// Append a member with explicit `ArHeader` metadata and payload bytes.
+pub fn GnuArBuilder.append(mut b: GnuArBuilder, header: ArHeader, data: [u8]) fails { ArchiveError } {
+    if header.size != data.len() {
+        fail .SizeMismatch { header_size: header.size, actual_size: data.len() }
+    }
+    let name: [u8] = header.identifier.view_of()
+    if name.len() == 0u64 || slice_contains_byte(name, 0u8) || slice_contains_byte(name, 47u8) || slice_contains_byte(name, 10u8) {
+        fail .InvalidFileName { len: name.len() }
+    }
+    if data.len() > AR_MAX_SIZE {
+        fail .FieldOverflow { value: data.len(), max: AR_MAX_SIZE }
+    }
+    let name_start: u64 = b.names_buf.len()
+    b.names_buf.push_bytes(name)
+    let data_start: u64 = b.payloads_buf.len()
+    b.payloads_buf.push_bytes(data)
+    b.entries.push(GnuPendingEntry {
+        name_start,
+        name_len: name.len(),
+        data_start,
+        data_len: data.len(),
+        mtime: header.mtime,
+        uid: header.uid,
+        gid: header.gid,
+        mode: header.mode,
+    })
+}
+
+/// Append a member using raw filename bytes and default metadata (`mode = 0o100644`).
+pub fn GnuArBuilder.append_bytes(mut b: GnuArBuilder, name: [u8], data: [u8]) fails { ArchiveError } {
+    let hdr: ArHeader = ArHeader.new(name, data.len())
+    b.append(hdr, data)?
+}
+
+/// Append a member using a UTF-8 filename string and default metadata (`mode = 0o100644`).
+pub fn GnuArBuilder.append_str(mut b: GnuArBuilder, name: str, data: [u8]) fails { ArchiveError } {
+    let hdr: ArHeader = ArHeader.from_str(name, data.len())
+    b.append(hdr, data)?
+}
+
+/// Serialize all appended entries into a valid GNU SVR4 `ar` archive, creating the `//`
+/// extended filename table automatically when any filename exceeds 15 bytes or contains a space.
+pub fn GnuArBuilder.finish(move b: GnuArBuilder) -> Vec<u8> fails { ArchiveError } {
+    let name_table: std.bytes.Bytes = std.bytes.Bytes.new()
+    let long_offsets: Vec<u64> = Vec.with_capacity<u64>(b.entries.len())
+    let long_lens: Vec<u64> = Vec.with_capacity<u64>(b.entries.len())
+    let entry_name_off: Vec<u64> = Vec.with_capacity<u64>(b.entries.len())
+    let entry_is_long: Vec<bool> = Vec.with_capacity<bool>(b.entries.len())
+
+    // Pass 1: build deduplicated GNU "//" long-name table.
+    let i: u64 = 0u64
+    let count: u64 = b.entries.len()
+    while i < count {
+        let e: GnuPendingEntry = b.entries[i]
+        let nm: [u8] = b.names_buf.view_range(e.name_start, e.name_start + e.name_len)
+        let is_long: bool = nm.len() > 15u64 || slice_contains_byte(nm, 32u8)
+        if is_long {
+            // Check if already present in name_table.
+            let found_off: u64 = 0u64
+            let found: bool = false
+            let k: u64 = 0u64
+            let ln_count: u64 = long_offsets.len()
+            while k < ln_count {
+                if long_lens[k] == nm.len() {
+                    let off_k: u64 = long_offsets[k]
+                    let existing: [u8] = name_table.view_range(off_k, off_k + long_lens[k])
+                    if slice_eq_bytes(existing, nm) {
+                        found_off = off_k
+                        found = true
+                        break
+                    }
+                }
+                k += 1u64
+            }
+            if found {
+                entry_name_off.push(found_off)
+            } else {
+                let off_new: u64 = name_table.len()
+                name_table.push_bytes(nm)
+                name_table.push_byte(47u8) // '/'
+                name_table.push_byte(10u8) // '\n'
+                long_offsets.push(off_new)
+                long_lens.push(nm.len())
+                entry_name_off.push(off_new)
+            }
+            entry_is_long.push(true)
+        } else {
+            entry_name_off.push(0u64)
+            entry_is_long.push(false)
+        }
+        i += 1u64
+    }
+
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str("!<arch>\n")
+
+    // Emit "//" long-name table if non-empty, keeping its size even via " /\n" padding.
+    if name_table.len() > 0u64 {
+        if (name_table.len() & 1u64) != 0u64 {
+            name_table.push_str(" /\n")
+        }
+        out.push_str("//")
+        let sp: u64 = 0u64
+        while sp < 46u64 {
+            out.push_byte(32u8)
+            sp += 1u64
+        }
+        push_dec_padded(mut out, name_table.len(), 10u64)
+        out.push_byte(96u8) // '`'
+        out.push_byte(10u8) // '\n'
+        out.push_bytes(name_table.view_of())
+    }
+
+    // Pass 2: emit member headers and payloads with 2-byte alignment padding.
+    let j: u64 = 0u64
+    while j < count {
+        let e: GnuPendingEntry = b.entries[j]
+        if entry_is_long[j] {
+            out.push_byte(47u8) // '/'
+            push_dec_padded(mut out, entry_name_off[j], 15u64)
+        } else {
+            let nm: [u8] = b.names_buf.view_range(e.name_start, e.name_start + e.name_len)
+            out.push_bytes(nm)
+            out.push_byte(47u8) // '/'
+            let sp: u64 = 15u64 - nm.len()
+            let s: u64 = 0u64
+            while s < sp {
+                out.push_byte(32u8)
+                s += 1u64
+            }
+        }
+        push_ar_header_tail(mut out, e.mtime, e.uid, e.gid, e.mode, e.data_len)?
+        let payload: [u8] = b.payloads_buf.view_range(e.data_start, e.data_start + e.data_len)
+        out.push_bytes(payload)
+        if (e.data_len & 1u64) != 0u64 {
+            out.push_byte(10u8) // '\n'
+        }
+        j += 1u64
+    }
+
+    out.into_vec()
+}

@@ -1,0 +1,563 @@
+/// Exhaustive tests for Unix `ar` (Common / Debian `.deb`, GNU SVR4 `//` + `/` + `/SYM64/`,
+/// Microsoft `.lib`, BSD / Darwin `#1/<len>` + `__.SYMDEF` / `__.SYMDEF SORTED`, alignment,
+/// error handling, and round-trip builders).
+namespace ar_cpio_archive
+
+priv fn test_ar_bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+// ---------------------------------------------------------------------------
+// 1. Common / Debian `.deb` format
+// ---------------------------------------------------------------------------
+
+test "ar_common_debian_deb_read_and_write" {
+    let b: ArBuilder = ArBuilder.new_common()
+    let h1: ArHeader = ArHeader.with_meta("debian-binary", 1700000001u64, 0u32, 0u32, 0x81A4u32, 4u64)
+    b.append(h1, "2.0\n")?
+    let h2: ArHeader = ArHeader.with_meta("control.tar.xz", 1700000002u64, 0u32, 0u32, 0x81A4u32, 7u64)
+    b.append(h2, "ctrl123")?
+    let h3: ArHeader = ArHeader.with_meta("data.tar.xz", 1700000003u64, 0u32, 0u32, 0x81A4u32, 11u64)
+    b.append(h3, "payload-xyz")?
+    let raw: Vec<u8> = b.finish()
+
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "debian-binary")
+    assert e1.mtime == 1700000001u64
+    assert e1.uid == 0u32
+    assert e1.gid == 0u32
+    assert e1.mode == 0x81A4u32
+    assert e1.size == 4u64
+    assert test_ar_bytes_eq(e1.data, "2.0\n")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "control.tar.xz")
+    assert e2.size == 7u64
+    assert test_ar_bytes_eq(e2.data, "ctrl123")
+
+    let .Some(e3) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e3.identifier, "data.tar.xz")
+    assert e3.size == 11u64
+    assert test_ar_bytes_eq(e3.data, "payload-xyz")
+
+    assert it.next()? is .None
+    assert it.variant() == .Common
+}
+
+test "ar_common_upstream_wire_vector_with_odd_padding" {
+    let wire: str = "!<arch>\nfoo.txt         1487552916  501   20    100644  7         `\nfoobar\n\nbar.awesome.txt 1487552919  501   20    100644  22        `\nThis file is awesome!\nbaz.txt         1487552349  42    12345 100664  4         `\nbaz\n"
+    let it: ArIter = ArIter.new(wire)?
+
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "foo.txt")
+    assert e1.mtime == 1487552916u64
+    assert e1.uid == 501u32
+    assert e1.gid == 20u32
+    assert e1.mode == 0x81A4u32
+    assert e1.size == 7u64
+    assert test_ar_bytes_eq(e1.data, "foobar\n")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "bar.awesome.txt")
+    assert e2.size == 22u64
+    assert test_ar_bytes_eq(e2.data, "This file is awesome!\n")
+
+    let .Some(e3) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e3.identifier, "baz.txt")
+    assert e3.uid == 42u32
+    assert e3.gid == 12345u32
+    assert e3.mode == 0x81B4u32 // 0o100664
+    assert e3.size == 4u64
+    assert test_ar_bytes_eq(e3.data, "baz\n")
+
+    assert it.next()? is .None
+    assert it.variant() == .Common
+}
+
+test "ar_common_odd_final_entry_without_trailing_newline" {
+    let wire: str = "!<arch>\nfoo.txt         1487552916  501   20    100644  7         `\nfoobar\n\nbar.txt         1487552919  501   20    100644  3         `\nfoo"
+    let it: ArIter = ArIter.new(wire)?
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "foo.txt")
+    assert test_ar_bytes_eq(e1.data, "foobar\n")
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "bar.txt")
+    assert test_ar_bytes_eq(e2.data, "foo")
+    assert it.next()? is .None
+}
+
+test "ar_common_strict_builder_rejects_long_or_spaced_names" {
+    let b: ArBuilder = ArBuilder.new_common()
+    let r1: Result<(), ArchiveError> = try b.append_str("this_name_exceeds_sixteen.o", "abc")
+    assert r1 is .Err(.InvalidFileName { .. })
+
+    let r2: Result<(), ArchiveError> = try b.append_str("has space.txt", "abc")
+    assert r2 is .Err(.InvalidFileName { .. })
+}
+
+// ---------------------------------------------------------------------------
+// 2. GNU SVR4 & Microsoft `.lib`
+// ---------------------------------------------------------------------------
+
+test "ar_gnu_short_and_long_100plus_char_names_roundtrip" {
+    let long1: str = "very_long_object_module_filename_for_blood_compiler_runtime_archive_unit_test_exceeding_one_hundred_twenty_characters_001.o"
+    let long2: str = "another_extremely_long_object_unit_name_with_spaces and symbols_for_gnu_svr4_extended_table_verification_test_case_002.o"
+    assert long1.len() > 100u64
+    assert long2.len() > 100u64
+
+    let gb: GnuArBuilder = GnuArBuilder.new()
+    let h1: ArHeader = ArHeader.with_meta("short.o", 1700001000u64, 1000u32, 1000u32, 0x81A4u32, 5u64)
+    gb.append(h1, "hello")?
+    let h2: ArHeader = ArHeader.with_meta(long1, 1700001001u64, 1001u32, 1002u32, 0x81EDu32, 13u64)
+    gb.append(h2, "long-payload1")?
+    let h3: ArHeader = ArHeader.with_meta("with space.o", 1700001002u64, 0u32, 0u32, 0x81A4u32, 4u64)
+    gb.append(h3, "spce")?
+    let h4: ArHeader = ArHeader.with_meta(long2, 1700001003u64, 500u32, 20u32, 0x81A4u32, 9u64)
+    gb.append(h4, "payload-2")?
+    // Repeated long name should deduplicate inside "//" table
+    let h5: ArHeader = ArHeader.with_meta(long1, 1700001004u64, 1001u32, 1002u32, 0x81A4u32, 0u64)
+    gb.append(h5, [])?
+
+    let archive: Vec<u8> = gb.finish()?
+    let it: ArIter = ArIter.new(archive.view_of())?
+
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "short.o")
+    assert test_ar_bytes_eq(e1.data, "hello")
+    assert it.gnu_names().len() > 200u64
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, long1)
+    assert e2.mode == 0x81EDu32
+    assert test_ar_bytes_eq(e2.data, "long-payload1")
+
+    let .Some(e3) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e3.identifier, "with space.o")
+    assert test_ar_bytes_eq(e3.data, "spce")
+
+    let .Some(e4) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e4.identifier, long2)
+    assert test_ar_bytes_eq(e4.data, "payload-2")
+
+    let .Some(e5) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e5.identifier, long1)
+    assert e5.size == 0u64
+    assert e5.data.len() == 0u64
+
+    assert it.next()? is .None
+    assert it.variant() == .Gnu
+}
+
+test "ar_gnu_ms_lib_nul_terminated_names_and_blank_uid_gid" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("!<arch>\n")
+    raw.push_str("//                                              76        `\n")
+    raw.push_str("this_is_a_very_long_filename.txt")
+    raw.push_byte(0u8)
+    raw.push_str("and_this_is_another_very_long_filename.txt")
+    raw.push_byte(0u8)
+    raw.push_str("/0              1487552916              100644  7         `\n")
+    raw.push_str("foobar\n\n")
+    raw.push_str("/33             -1                      0o1006664         `\n")
+    raw.push_str("baz\n")
+
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "this_is_a_very_long_filename.txt")
+    assert e1.mtime == 1487552916u64
+    assert e1.uid == 0u32
+    assert e1.gid == 0u32
+    assert e1.mode == 0x81A4u32
+    assert test_ar_bytes_eq(e1.data, "foobar\n")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "and_this_is_another_very_long_filename.txt")
+    assert e2.mtime == 0u64
+    assert e2.mode == 0x81B6u32 // 0o100666
+    assert test_ar_bytes_eq(e2.data, "baz\n")
+    assert it.next()? is .None
+    assert it.variant() == .Gnu
+}
+
+test "ar_gnu_newline_terminated_name_table_and_inline_space" {
+    // Also verify GNU `//` entries terminated by `\n` (without `/`) and inline `foo bar/`.
+    let wire: str = "!<arch>\n//                                              24        `\nnewline_only_long_name\n\n/0              0           0     0     100644  3         `\nabc\nfoo bar/        0           0     0     100644  4         `\nbaz\n"
+    let it: ArIter = ArIter.new(wire)?
+
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "newline_only_long_name")
+    assert test_ar_bytes_eq(e1.data, "abc")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "foo bar")
+    assert test_ar_bytes_eq(e2.data, "baz\n")
+    assert it.next()? is .None
+    assert it.variant() == .Gnu
+}
+
+// ---------------------------------------------------------------------------
+// 3. BSD / Darwin `#1/<len>` Extended Filenames
+// ---------------------------------------------------------------------------
+
+test "ar_bsd_long_filenames_and_spaces_nul_padding_roundtrip" {
+    let b: ArBuilder = ArBuilder.new_bsd()
+    let h1: ArHeader = ArHeader.with_meta(
+        "this_is_a_very_long_filename.txt",
+        1487552916u64,
+        501u32,
+        20u32,
+        0x81A4u32,
+        7u64,
+    )
+    b.append(h1, "foobar\n")?
+    let h2: ArHeader = ArHeader.with_meta(
+        "and_this_is_another_very_long_filename.txt",
+        0u64,
+        0u32,
+        0u32,
+        0u32,
+        4u64,
+    )
+    b.append(h2, "baz\n")?
+    let h3: ArHeader = ArHeader.with_meta("foo bar", 123u64, 10u32, 10u32, 0x81A4u32, 5u64)
+    b.append(h3, "hello")?
+    let h4: ArHeader = ArHeader.with_meta("short.o", 456u64, 10u32, 10u32, 0x81A4u32, 2u64)
+    b.append(h4, "ok")?
+
+    let archive: Vec<u8> = b.finish()
+    let it: ArIter = ArIter.new(archive.view_of())?
+
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "this_is_a_very_long_filename.txt")
+    assert e1.mtime == 1487552916u64
+    assert e1.uid == 501u32
+    assert e1.gid == 20u32
+    assert e1.mode == 0x81A4u32
+    assert e1.size == 7u64
+    assert test_ar_bytes_eq(e1.data, "foobar\n")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "and_this_is_another_very_long_filename.txt")
+    assert e2.size == 4u64
+    assert test_ar_bytes_eq(e2.data, "baz\n")
+
+    let .Some(e3) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e3.identifier, "foo bar")
+    assert e3.size == 5u64
+    assert test_ar_bytes_eq(e3.data, "hello")
+
+    let .Some(e4) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e4.identifier, "short.o")
+    assert e4.size == 2u64
+    assert test_ar_bytes_eq(e4.data, "ok")
+
+    assert it.next()? is .None
+    assert it.variant() == .Bsd
+}
+
+// ---------------------------------------------------------------------------
+// 4. Symbol Lookup Tables (GNU `/`, GNU `/SYM64/`, BSD `__.SYMDEF` & `SORTED`)
+// ---------------------------------------------------------------------------
+
+test "ar_gnu_32bit_symbol_table_and_members" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("!<arch>\n")
+    // "/" 32-bit symbol table: 3 symbols (count=4B + 3*4B offsets=12B + "foobar\0baz\0quux\0"=16B -> 32B)
+    raw.push_str("/               0           0     0     0       32        `\n")
+    raw.push_u32_be(3u32)
+    raw.push_u32_be(0x64u32)
+    raw.push_u32_be(0x64u32)
+    raw.push_u32_be(0x64u32)
+    raw.push_str("foobar")
+    raw.push_byte(0u8)
+    raw.push_str("baz")
+    raw.push_byte(0u8)
+    raw.push_str("quux")
+    raw.push_byte(0u8)
+    // Regular member
+    raw.push_str("foo.o/          1487552916  501   20    100644  16        `\n")
+    raw.push_str("foobar,baz,quux\n")
+
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "foo.o")
+    assert test_ar_bytes_eq(e1.data, "foobar,baz,quux\n")
+    assert it.next()? is .None
+    assert it.variant() == .Gnu
+    assert it.symbol_table_kind() == .Gnu32
+
+    let sit: ArSymbolIter = it.symbols()?
+    assert sit.len() == 3u64
+    let .Some(s1) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s1.name, "foobar")
+    assert s1.member_offset == 0x64u64
+    let .Some(s2) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s2.name, "baz")
+    assert s2.member_offset == 0x64u64
+    let .Some(s3) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s3.name, "quux")
+    assert s3.member_offset == 0x64u64
+    assert sit.next()? is .None
+    assert sit.remaining() == 0u64
+}
+
+test "ar_gnu_sym64_symbol_table" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("!<arch>\n")
+    // "/SYM64/": count=2 (8B) + 2*8B offsets (16B) + "alpha\0beta\0" (11B) = 35B (+ 1B '\n' pad)
+    raw.push_str("/SYM64/         0           0     0     0       35        `\n")
+    raw.push_u64_be(2u64)
+    raw.push_u64_be(0x0000_0001_0000_0068u64)
+    raw.push_u64_be(0x0000_0002_0000_00C0u64)
+    raw.push_str("alpha")
+    raw.push_byte(0u8)
+    raw.push_str("beta")
+    raw.push_byte(0u8)
+    raw.push_byte(10u8) // odd padding byte
+    raw.push_str("big.o/          0           0     0     100644  4         `\n")
+    raw.push_str("ELF!")
+
+    let sit: ArSymbolIter = scan_ar_symbols(raw.view_of())?
+    assert sit.len() == 2u64
+    let .Some(s1) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s1.name, "alpha")
+    assert s1.member_offset == 0x0000_0001_0000_0068u64
+    let .Some(s2) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s2.name, "beta")
+    assert s2.member_offset == 0x0000_0002_0000_00C0u64
+    assert sit.next()? is .None
+}
+
+test "ar_bsd_symdef_and_symdef_sorted" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("!<arch>\n")
+    // #1/16 "__.SYMDEF SORTED" (16B) + 48B ranlib table = 64B total
+    raw.push_str("#1/16           0           0     0     0       64        `\n")
+    raw.push_str("__.SYMDEF SORTED")
+    raw.push_u32_le(24u32) // 3 symbols * 8 bytes
+    raw.push_u32_le(0u32)
+    raw.push_u32_le(0x80u32)
+    raw.push_u32_le(4u32)
+    raw.push_u32_le(0x80u32)
+    raw.push_u32_le(11u32)
+    raw.push_u32_le(0x80u32)
+    raw.push_u32_le(16u32) // strtab len = 16
+    raw.push_str("baz")
+    raw.push_byte(0u8)
+    raw.push_str("foobar")
+    raw.push_byte(0u8)
+    raw.push_str("quux")
+    raw.push_byte(0u8)
+    raw.push_str("foo.o           1487552916  501   20    100644  4         `\n")
+    raw.push_str("mach")
+
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "foo.o")
+    assert test_ar_bytes_eq(e1.data, "mach")
+    assert it.variant() == .Bsd
+    assert it.symbol_table_kind() == .BsdSorted
+
+    let sit: ArSymbolIter = it.symbols()?
+    assert sit.len() == 3u64
+    let .Some(s1) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s1.name, "baz")
+    assert s1.member_offset == 0x80u64
+    let .Some(s2) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s2.name, "foobar")
+    let .Some(s3) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s3.name, "quux")
+    assert sit.next()? is .None
+}
+
+// ---------------------------------------------------------------------------
+// 5. Error Detection & Validation Tests
+// ---------------------------------------------------------------------------
+
+test "ar_rejects_bad_magic_and_truncated_global_header" {
+    let r_short: Result<ArIter, ArchiveError> = try ArIter.new("!<ar")
+    assert r_short is .Err(.TruncatedHeader { offset: 0u64, needed: 8u64, available: 4u64 })
+
+    let r_magic: Result<ArIter, ArchiveError> = try ArIter.new("NOT_AR!!\n")
+    assert r_magic is .Err(.InvalidMagic { offset: 0u64 })
+}
+
+test "ar_rejects_bad_header_terminator_and_truncated_entry" {
+    // Bad header end marker (missing "`\n")
+    let bad_term: str = "!<arch>\nfoo.txt         0           0     0     100644  4         !!\nabcd"
+    let it1: ArIter = ArIter.new(bad_term)?
+    let r1: Result<Option<ArEntryView>, ArchiveError> = try it1.next()
+    assert r1 is .Err(.InvalidHeaderTerminator { .. })
+
+    // Truncated payload (declared 100 bytes, only 4 available)
+    let trunc_pay: str = "!<arch>\nfoo.txt         0           0     0     100644  100       `\nabcd"
+    let it2: ArIter = ArIter.new(trunc_pay)?
+    let r2: Result<Option<ArEntryView>, ArchiveError> = try it2.next()
+    assert r2 is .Err(.TruncatedEntry { needed: 100u64, available: 4u64, .. })
+
+    // Bad padding byte between odd entry and second entry
+    let bad_pad: str = "!<arch>\nfoo.txt         0           0     0     100644  3         `\nabcXbar.txt         0           0     0     100644  2         `\nhi"
+    let it3: ArIter = ArIter.new(bad_pad)?
+    let _ = it3.next()?
+    let r3: Result<Option<ArEntryView>, ArchiveError> = try it3.next()
+    assert r3 is .Err(.InvalidPaddingByte { found: 88u8, .. })
+}
+
+test "ar_rejects_invalid_gnu_name_offset_and_bsd_name_overflow" {
+    // GNU "/999" without a "//" table
+    let no_tbl: str = "!<arch>\n/999            0           0     0     100644  2         `\nhi"
+    let it1: ArIter = ArIter.new(no_tbl)?
+    let r1: Result<Option<ArEntryView>, ArchiveError> = try it1.next()
+    assert r1 is .Err(.InvalidGnuNameOffset { name_offset: 999u64, .. })
+
+    // BSD "#1/20" with entry size only 10
+    let bad_bsd: str = "!<arch>\n#1/20           0           0     0     100644  10        `\n0123456789"
+    let it2: ArIter = ArIter.new(bad_bsd)?
+    let r2: Result<Option<ArEntryView>, ArchiveError> = try it2.next()
+    assert r2 is .Err(.InvalidBsdNameLength { name_len: 20u64, entry_size: 10u64, .. })
+}
+
+test "ar_rejects_invalid_numeric_fields" {
+    let bad_mtime: str = "!<arch>\nfoo.txt         helloworld  501   20    100644  4         `\nabcd"
+    let it1: ArIter = ArIter.new(bad_mtime)?
+    let r1: Result<Option<ArEntryView>, ArchiveError> = try it1.next()
+    assert r1 is .Err(.InvalidNumberField { .. })
+
+    let bad_mode: str = "!<arch>\nfoo.txt         0           501   20    100999  4         `\nabcd"
+    let it2: ArIter = ArIter.new(bad_mode)?
+    let r2: Result<Option<ArEntryView>, ArchiveError> = try it2.next()
+    assert r2 is .Err(.InvalidNumberField { .. })
+
+    let bad_size: str = "!<arch>\nfoo.txt         0           501   20    100644  xyz       `\nabcd"
+    let it3: ArIter = ArIter.new(bad_size)?
+    let r3: Result<Option<ArEntryView>, ArchiveError> = try it3.next()
+    assert r3 is .Err(.InvalidNumberField { .. })
+}
+
+test "ar_empty_archive_valid" {
+    let b: ArBuilder = ArBuilder.new()
+    let raw: Vec<u8> = b.finish()
+    assert raw.len() == 8u64
+    let it: ArIter = ArIter.new(raw.view_of())?
+    assert it.next()? is .None
+    assert it.variant() == .Common
+}
+
+test "ar_gnu_odd_long_name_table_padding_regression" {
+    // Regression matching rust-ar `non_multiple_of_two_long_ident_in_gnu_archive`.
+    let gb: GnuArBuilder = GnuArBuilder.new()
+    gb.append_str("rust.metadata.bin", "?")?
+    gb.append_str("compiler_builtins-78891cf83a7d3547.dummy_name.rcgu.o", "!")?
+    let raw: Vec<u8> = gb.finish()?
+
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(e1) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e1.identifier, "rust.metadata.bin")
+    assert test_ar_bytes_eq(e1.data, "?")
+
+    let .Some(e2) = it.next()? else { assert false }
+    assert test_ar_bytes_eq(e2.identifier, "compiler_builtins-78891cf83a7d3547.dummy_name.rcgu.o")
+    assert test_ar_bytes_eq(e2.data, "!")
+    assert it.next()? is .None
+    assert it.variant() == .Gnu
+}
+
+test "ar_bsd_symdef_unsorted_and_short_header" {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    raw.push_str("!<arch>\n")
+    // Unsorted BSD "__.SYMDEF" via #1/12 with 3 NULs
+    raw.push_str("#1/12           0           0     0     0       60        `\n")
+    raw.push_str("__.SYMDEF")
+    raw.push_byte(0u8)
+    raw.push_byte(0u8)
+    raw.push_byte(0u8)
+    raw.push_u32_le(24u32) // 3 * 8 bytes
+    raw.push_u32_le(0u32)
+    raw.push_u32_le(0x80u32)
+    raw.push_u32_le(7u32)
+    raw.push_u32_le(0x80u32)
+    raw.push_u32_le(11u32)
+    raw.push_u32_le(0x80u32)
+    raw.push_u32_le(16u32)
+    raw.push_str("foobar")
+    raw.push_byte(0u8)
+    raw.push_str("baz")
+    raw.push_byte(0u8)
+    raw.push_str("quux")
+    raw.push_byte(0u8)
+    raw.push_str("foo.o/          1487552916  501   20    100644  4         `\n")
+    raw.push_str("body")
+
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(e1) = it.next()? else { assert false }
+    // Once BSD variant is detected, trailing '/' on "foo.o/" is preserved (matches rust-ar).
+    assert test_ar_bytes_eq(e1.identifier, "foo.o/")
+    assert it.variant() == .Bsd
+    assert it.symbol_table_kind() == .Bsd
+
+    let sit: ArSymbolIter = it.symbols()?
+    assert sit.len() == 3u64
+    let .Some(s1) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s1.name, "foobar")
+    let .Some(s2) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s2.name, "baz")
+    let .Some(s3) = sit.next()? else { assert false }
+    assert test_ar_bytes_eq(s3.name, "quux")
+    assert sit.next()? is .None
+}
+
+test "ar_uid_gid_overflow_truncates_cleanly_to_6_digits" {
+    let b: ArBuilder = ArBuilder.new()
+    let hdr: ArHeader = ArHeader.with_meta("foo.txt", 1487552916u64, 1234567u32, 7654321u32, 0x81A4u32, 4u64)
+    b.append(hdr, "data")?
+    let raw: Vec<u8> = b.finish()
+    let it: ArIter = ArIter.new(raw.view_of())?
+    let .Some(ev) = it.next()? else { assert false }
+    assert ev.uid == 123456u32
+    assert ev.gid == 765432u32
+    assert ev.mode == 0x81A4u32
+    assert test_ar_bytes_eq(ev.data, "data")
+}
+
+test "ar_symbol_table_rejects_corrupt_inputs" {
+    // Truncated GNU32 count
+    let r1: Result<ArSymbolIter, ArchiveError> = try ArSymbolIter.new(.Gnu32, [0u8, 1u8])
+    assert r1 is .Err(.InvalidSymbolTable { .. })
+
+    // GNU32 count declares more offsets than buffer holds
+    let r2: Result<ArSymbolIter, ArchiveError> = try ArSymbolIter.new(.Gnu32, [0u8, 0u8, 0u8, 10u8, 0u8, 0u8, 0u8, 0u8])
+    assert r2 is .Err(.InvalidSymbolTable { .. })
+
+    // GNU64 huge count overflow guard
+    let r3: Result<ArSymbolIter, ArchiveError> = try ArSymbolIter.new(.Gnu64, [0x7Fu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8])
+    assert r3 is .Err(.InvalidSymbolTable { .. })
+
+    // BSD ranlib_bytes not divisible by 8
+    let r4: Result<ArSymbolIter, ArchiveError> = try ArSymbolIter.new(.Bsd, [3u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8])
+    assert r4 is .Err(.InvalidSymbolTable { .. })
+}
+
+test "ar_builder_rejects_size_mismatch_and_invalid_names" {
+    let b: ArBuilder = ArBuilder.new()
+    let bad_sz: ArHeader = ArHeader.new("a.o", 10u64)
+    let r1: Result<(), ArchiveError> = try b.append(bad_sz, "123")
+    assert r1 is .Err(.SizeMismatch { header_size: 10u64, actual_size: 3u64 })
+
+    let r2: Result<(), ArchiveError> = try b.append_str("", "abc")
+    assert r2 is .Err(.InvalidFileName { len: 0u64 })
+
+    let gb: GnuArBuilder = GnuArBuilder.new()
+    let r3: Result<(), ArchiveError> = try gb.append_str("bad/slash.o", "abc")
+    assert r3 is .Err(.InvalidFileName { .. })
+}
