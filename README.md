@@ -1,8 +1,18 @@
 # `ar_cpio_archive` — Pure Blood Zero-Alloc Unix `ar` & Linux `cpio` Codec
 
-<!-- blood-libs:install:start -->
-> **Install (Blood `v0.0.26`):** `blood pkg add github:Blood-Libs/ar-cpio-archive@v0.1.0 --name ar_cpio_archive` · Pure Blood (`caps: []`, `0 unsafe`, native + freestanding `wasm32-unknown-unknown`).
-<!-- blood-libs:install:end -->
+<!-- blood-libs:header:start -->
+<p align="left"><a href="https://github.com/Blood-Libs/ar-cpio-archive/actions/workflows/ci.yml"><img src="https://github.com/Blood-Libs/ar-cpio-archive/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/blood-v0026.svg" alt="Blood v0.0.26"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/caps-empty.svg" alt="caps: []"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/unsafe-zero.svg" alt="0 unsafe"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/wasm-freestanding.svg" alt="wasm32 0 imports"> <img src="https://raw.githubusercontent.com/Blood-Libs/.github/main/assets/badges/license-mit.svg" alt="MIT"></p>
+
+> **Install (`Blood v0.0.26`):** `blood pkg add github:Blood-Libs/ar-cpio-archive@v0.1.0 --name ar_cpio_archive`
+> **Docs & Benchmarks:** [blood-libs.github.io/ar-cpio-archive/](https://blood-libs.github.io/ar-cpio-archive/) · **Catalog:** [Blood-Libs Catalog](https://github.com/Blood-Libs/.github/blob/main/CATALOG.md) · **All 340 benchmarks:** [Blood-Libs/benchmarks](https://github.com/Blood-Libs/benchmarks) · **Category:** Compression & Integrity
+
+| Target | Blood `v0.0.26` | Rust `1.101` | Delta |
+|---|---:|---:|---|
+| Native x86_64 | 0.177 ms | 0.196 ms | **Blood 1.11× faster** |
+| WASM32 `Oz` gz | 4.6 KiB | 20.3 KiB | -77% |
+| Native ELF / RSS | 161.2 KiB / 1816 KiB | 315.6 KiB / 2212 KiB | -49% ELF |
+| LLVM Tests | 43/43 passed (0.75s) | N/A | `0 failed` |
+<!-- blood-libs:header:end -->
 
 Clean-room, zero-allocation binary archive codec for **Unix `ar`** (static libraries `.a` and
 Debian packages `.deb`) and **Linux `cpio`** (initramfs images and RPM payloads) in pure
