@@ -1,0 +1,24 @@
+# ar-cpio-archive (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/<len>, symbol tables) & Linux initramfs cpio (SVR4 Newc 070701, CRC 070702, ODC 070707) codecs
+
+- Version: v0.1.0
+- Package name: ar_cpio_archive
+- Install: `blood pkg add github:Blood-Libs/ar-cpio-archive@v0.1.0 --name ar_cpio_archive`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Systems, Binaries & Infra
+- Repository: https://github.com/Blood-Libs/ar-cpio-archive
+- Docs: https://blood-libs.github.io/ar-cpio-archive/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 0.177 ms vs Rust 0.196 ms (1.11x Rust/Blood)
+- WASM32: Blood 0.183 ms vs Rust 0.208 ms
+- Native ELF: Blood 161.2 KiB vs Rust 315.6 KiB (-49%)
+- Peak RSS: Blood 1816 KiB vs Rust 2212 KiB (-18%)
+
+## Modules (3 source files, 3764 LOC, 2 pub fn)
+- `ar.blood` (1184 LOC, 1 pub fn, 14 pub types)
+- `cpio.blood` (952 LOC, 1 pub fn, 11 pub types)
+- `error.blood` (40 LOC, 0 pub fn, 1 pub types)

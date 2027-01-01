@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ar-cpio-archive | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="ar-cpio-archive (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/&lt;len&gt;, symbol tables) &amp; Linu">
+  <link rel="canonical" href="https://blood-libs.github.io/ar-cpio-archive/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="ar-cpio-archive | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="ar-cpio-archive (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/&lt;len&gt;, symbol tables) &amp; Linu">
+  <meta property="og:url" content="https://blood-libs.github.io/ar-cpio-archive/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="ar-cpio-archive | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="ar-cpio-archive (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/&lt;len&gt;, symbol tables) &amp; Linu">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "ar-cpio-archive", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/<len>, symbol tables) & Linux initramfs cpio (SVR4 Newc 070701, CRC 070702, ODC 070707) codecs", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/ar-cpio-archive", "url": "https://blood-libs.github.io/ar-cpio-archive/", "license": "https://opensource.org/licenses/MIT", "keywords": ["ar", "archive", "blood", "blood-lang", "cpio", "initramfs", "linux", "wasm32", "zero-alloc", "zero-unsafe"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">ar-cpio-archive</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/ar-cpio-archive" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>ar-cpio-archive</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-alloc Unix ar (Common/.deb, GNU SVR4 //, BSD #1/&lt;len&gt;, symbol tables) &amp; Linux initramfs cpio (SVR4 Newc 070701, CRC 070702, ODC 070707) codecs</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">43/43 native passed</strong> (0.75s)</span><span>Upstream <strong>ar 0.9.0 + cpio 0.5.0</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/ar-cpio-archive" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/ar-cpio-archive/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/ar-cpio-archive@v0.1.0 --name ar_cpio_archive</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;ar_cpio_archive&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 1.11x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:90.3%"></div></div><span class="bar-val">0.177 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.196 ms</span></div>
+              <p class="bench-note">205 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.14x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:87.9%"></div></div><span class="bar-val">0.183 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">0.208 ms</span></div>
+              <p class="bench-note">152 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-49% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:51.1%"></div></div><span class="bar-val">161.2 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">315.6 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>4.6 KiB</strong> vs Rust 20.2 KiB (-77%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-18% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:82.1%"></div></div><span class="bar-val">1816 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">2212 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">240708 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">16288180135146607302</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.99x / Rust 4.87x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">6351e9d6c14ef2fe8f76a388fe0db5d1798539b5fb597b35f2b7c51672e312ae</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 1.11× faster natively</strong> (<code>0.177 ms</code> vs <code>0.196 ms</code>) and <strong>Blood is 1.14× faster in WASM32</strong> (-77% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -49% native ELF, and -18% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, zero-allocation binary archive codec for <strong>Unix <code>ar</code></strong> (static libraries <code>.a</code> and Debian packages <code>.deb</code>) and <strong>Linux <code>cpio</code></strong> (initramfs images and RPM payloads) in pure <strong>Blood <code>v0.0.26</code></strong>, inspired by <code>mdsteele/rust-ar</code> (<code>ar 0.9.0</code>) and <code>jcreekmore/cpio-rs</code> (<code>cpio 0.5.0</code>).</p>
+<p>Supported formats:</p>
+<ul><li><strong>Unix <code>ar</code> (<code>ar.blood</code>):</strong></li><li><strong>Common / Debian <code>.deb</code>:</strong> 8-byte <code>!&lt;arch&gt;\n</code> magic, 60-byte headers with `<code> </code>\n `<code> (</code>0x60 0x0A<code>) terminator, 2-byte </code>&#x27;\n&#x27;` alignment padding, short filenames up to 16 bytes.</li><li><strong>GNU SVR4 (and Microsoft <code>.lib</code>):</strong> trailing <code>/</code> short names, <code>//</code> extended filename table (<code>/\n</code>, <code>\n</code>, and <code>\0</code> terminated), <code>/</code> 32-bit big-endian symbol lookup table, <code>/SYM64/</code> 64-bit symbol table, <code>-1</code> timestamps, blank UID/GID fields, and optional <code>0o</code> octal prefix.</li><li><strong>BSD / Darwin:</strong> <code>#1/&lt;len&gt;</code> inline NUL-padded extended filenames (including filenames with spaces), <code>__.SYMDEF</code> and <code>__.SYMDEF SORTED</code> little-endian ranlib symbol lookup tables.</li><li><strong>Linux <code>cpio</code> (<code>cpio.blood</code>):</strong></li><li><strong>SVR4 Newc (<code>070701</code>):</strong> 110-byte 13×8 hex header, NUL-terminated names with 4-byte alignment, 4-byte aligned payloads, <code>TRAILER!!!</code> sentinel, dracut-cpio multi-NUL name padding, and concatenated initramfs streams.</li><li><strong>SVR4 CRC (<code>070702</code>):</strong> identical to Newc with automatic 32-bit wrapping byte-sum checksum generation and configurable strict/relaxed verification.</li><li><strong>Portable ASCII ODC (<code>070707</code>):</strong> POSIX.1-1988 76-byte octal header (including 33-bit <code>mtime</code> and <code>filesize</code>) with unpadded names and payloads.</li></ul>
+<p>Design highlights:</p>
+<ul><li><strong>Pure &amp; freestanding:</strong> <code>caps: []</code>, <code>0 unsafe</code>, <code>0 extern service</code>, zero external dependencies (<code>std</code> only), zero disk/network I/O — runs identically on native LLVM, BIR VM, and freestanding <code>wasm32-unknown-unknown</code> (<code>0</code> host imports).</li><li><strong>Zero-allocation streaming readers:</strong> <code>ArIter</code>, <code>ArEntryView</code>, <code>ArSymbolIter</code>, <code>ArSymbolView</code>, <code>CpioIter</code>, and <code>CpioEntryView</code> are all <code>@derive(Copy)</code> and perform <strong>0 heap allocations</strong> (proved by <code>@budget(max_heap_allocs: 0)</code> tests across GNU <code>//</code> long names, BSD <code>#1/&lt;len&gt;</code>, symbol tables, and <code>cpio</code> Newc/CRC/ODC — as well as across the full 240 KiB benchmark fixture).</li><li><strong>Complete round-trip builders:</strong> <code>ArBuilder</code> (Common <code>.deb</code> &amp; BSD <code>#1/&lt;len&gt;</code>), <code>GnuArBuilder</code> (automatic deduplicated <code>//</code> long-name table for names <code>&gt; 15</code> B or containing spaces), and <code>CpioBuilder</code> (<code>Newc</code>, <code>Crc</code> with automatic checksums, and <code>Odc</code> with canonical <code>TRAILER!!!</code>).</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>ar_cpio_archive</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_archive_tool&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;ar_cpio_archive&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/ar-cpio-archive&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-zero-alloc-unix-ar-reading-common-gnu-bsd-1-symbol-tables">Zero-Alloc Unix <code>ar</code> Reading (Common, GNU <code>//</code>, BSD <code>#1/&lt;len&gt;</code>, Symbol Tables)<a class="heading-anchor" href="#doc-zero-alloc-unix-ar-reading-common-gnu-bsd-1-symbol-tables" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> it: ar_cpio_archive.ArIter = ar_cpio_archive.ArIter.new(archive_bytes)?
+<span class="tok-kw">loop</span> {
+    <span class="tok-kw">match</span> it.next()? {
+        .Some(ev) =&gt; {
+            <span class="tok-kw">let</span> name: [<span class="tok-type">u8</span>] = ev.identifier
+            <span class="tok-kw">let</span> payload: [<span class="tok-type">u8</span>] = ev.data
+            <span class="tok-kw">let</span> _ = (name.len(), payload.len(), ev.mode, ev.mtime)
+        },
+        .None =&gt; <span class="tok-kw">break</span>,
+    }
+}
+<span class="tok-kw">let</span> variant: ar_cpio_archive.ArVariant = it.variant()
+<span class="tok-kw">let</span> sit: ar_cpio_archive.ArSymbolIter = it.symbols()?</code></pre></div>
+<h3 id="doc-building-gnu-bsd-ar-archives">Building GNU &amp; BSD <code>ar</code> Archives<a class="heading-anchor" href="#doc-building-gnu-bsd-ar-archives" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> gb: ar_cpio_archive.GnuArBuilder = ar_cpio_archive.GnuArBuilder.new()
+gb.append_str(<span class="tok-str">&quot;init.o&quot;</span>, <span class="tok-str">&quot;short&quot;</span>)?
+gb.append_str(<span class="tok-str">&quot;very_long_object_module_identifier_exceeding_15_bytes.o&quot;</span>, <span class="tok-str">&quot;payload&quot;</span>)?
+<span class="tok-kw">let</span> gnu_archive: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = gb.finish()?
+
+<span class="tok-kw">let</span> bb: ar_cpio_archive.ArBuilder = ar_cpio_archive.ArBuilder.new_bsd()
+bb.append_str(<span class="tok-str">&quot;file with spaces.o&quot;</span>, <span class="tok-str">&quot;bsd-payload&quot;</span>)?
+<span class="tok-kw">let</span> bsd_archive: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = bb.finish()</code></pre></div>
+<h3 id="doc-zero-alloc-linux-cpio-reading-writing-070701-070702-070707">Zero-Alloc Linux <code>cpio</code> Reading &amp; Writing (<code>070701</code>, <code>070702</code>, <code>070707</code>)<a class="heading-anchor" href="#doc-zero-alloc-linux-cpio-reading-writing-070701-070702-070707" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-kw">let</span> b: ar_cpio_archive.CpioBuilder = ar_cpio_archive.CpioBuilder.new_crc()
+b.append_str(<span class="tok-str">&quot;bin&quot;</span>, ar_cpio_archive.CpioEntryMeta.dir(<span class="tok-num">1u32</span>, 0x1EDu32), [])?
+b.append_str(<span class="tok-str">&quot;bin/init&quot;</span>, ar_cpio_archive.CpioEntryMeta.file(<span class="tok-num">2u32</span>, 0x1EDu32), <span class="tok-str">&quot;#!/bin/sh\n&quot;</span>)?
+b.append_str(<span class="tok-str">&quot;bin/sh&quot;</span>, ar_cpio_archive.CpioEntryMeta.symlink(<span class="tok-num">3u32</span>), <span class="tok-str">&quot;init&quot;</span>)?
+<span class="tok-kw">let</span> initramfs: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = b.finish()?
+
+<span class="tok-kw">let</span> it: ar_cpio_archive.CpioIter = ar_cpio_archive.CpioIter.new(initramfs.view_of())
+<span class="tok-kw">loop</span> {
+    <span class="tok-kw">match</span> it.next()? {
+        .Some(ev) =&gt; {
+            <span class="tok-com">// CRC (070702) is verified automatically before yielding `ev`</span>
+            <span class="tok-kw">let</span> _ = (ev.name.len(), ev.data.len(), ev.checksum)
+        },
+        .None =&gt; <span class="tok-kw">break</span>,
+    }
+}
+<span class="tok-kw">assert</span> it.saw_trailer()</code></pre></div>
+<h2 id="doc-module-overview">Module Overview<a class="heading-anchor" href="#doc-module-overview" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>File</th><th>Responsibility</th></tr></thead><tbody><tr><td><code>error.blood</code></td><td>Zero-allocation <code>@derive(Copy, Eq, Show)</code> <code>ArchiveError</code> taxonomy</td></tr><tr><td><code>ar.blood</code></td><td><code>ArVariant</code>, <code>ArSymbolTableKind</code>, zero-alloc <code>ArIter</code> / <code>ArEntryView</code> / <code>ArSymbolIter</code> / <code>ArSymbolView</code>, <code>scan_ar_symbols</code>, <code>ArHeader</code>, <code>ArBuilder</code> (Common/BSD), <code>GnuArBuilder</code> (GNU SVR4)</td></tr><tr><td><code>cpio.blood</code></td><td><code>CpioFormat</code>, <code>CpioModeFileType</code>, <code>cpio_checksum</code>, zero-alloc <code>CpioIter</code> / <code>CpioEntryView</code> (Newc <code>070701</code>, CRC <code>070702</code>, ODC <code>070707</code>, concatenated archives), <code>CpioEntryMeta</code>, <code>CpioBuilder</code></td></tr><tr><td><code>ar_tests.blood</code></td><td>21 Unix <code>ar</code> unit &amp; regression tests (Common/<code>.deb</code>, GNU <code>//</code> 100+ chars, MS <code>.lib</code>, BSD <code>#1/&lt;len&gt;</code>, <code>/</code> + <code>/SYM64/</code> + <code>__.SYMDEF</code>, errors, builders)</td></tr><tr><td><code>cpio_tests.blood</code></td><td>15 Linux <code>cpio</code> unit &amp; regression tests (Newc, CRC + corruption rejection, ODC + 33-bit mtime, padding remainders, dracut-cpio, concatenated streams, errors)</td></tr><tr><td><code>property_tests.blood</code></td><td>7 tests: <code>@budget(max_heap_allocs: 0)</code> proofs, <code>std.Tape</code> round-trip property suites, and zero-trap fuzzing</td></tr></tbody></table></div>
+<h2 id="doc-feature-parity-vs-upstream-mdsteelerust-ar-090-jcreekmorecpio-rs-050">Feature Parity vs Upstream (<code>mdsteele/rust-ar</code> <code>0.9.0</code> &amp; <code>jcreekmore/cpio-rs</code> <code>0.5.0</code>)<a class="heading-anchor" href="#doc-feature-parity-vs-upstream-mdsteelerust-ar-090-jcreekmorecpio-rs-050" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Feature</th><th>Status</th><th>Notes</th></tr></thead><tbody><tr><td><code>ar</code> Common / Debian <code>.deb</code> read &amp; write</td><td>Full</td><td>Strict <code>!&lt;arch&gt;\n</code> magic, `<code> </code>\n `` terminator, 2-byte alignment</td></tr><tr><td><code>ar</code> GNU SVR4 short (<code>/</code>) &amp; long (<code>//</code>) filenames</td><td>Full</td><td>Zero-alloc resolution; handles <code>/\n</code>, <code>\n</code>, and MS <code>.lib</code> <code>\0</code> terminators</td></tr><tr><td><code>ar</code> BSD / Darwin <code>#1/&lt;len&gt;</code> inline filenames</td><td>Full</td><td>NUL stripping, spaces in names, payload size adjustment</td></tr><tr><td><code>ar</code> Symbol lookup tables (<code>/</code>, <code>/SYM64/</code>, <code>__.SYMDEF</code>, <code>__.SYMDEF SORTED</code>)</td><td>Beyond upstream</td><td>Zero-alloc <code>ArSymbolIter</code> including <code>/SYM64/</code> 64-bit tables (not in <code>ar 0.9.0</code>)</td></tr><tr><td><code>ar</code> <code>ArBuilder</code> &amp; <code>GnuArBuilder</code></td><td>Full</td><td>Auto-generates deduplicated <code>//</code> table in <code>GnuArBuilder</code> without pre-declaring names</td></tr><tr><td><code>cpio</code> SVR4 Newc (<code>070701</code>) read &amp; write</td><td>Full</td><td>Strict hex header parsing, 4B alignment, dracut multi-NUL names, <code>TRAILER!!!</code></td></tr><tr><td><code>cpio</code> SVR4 CRC (<code>070702</code>) read &amp; write</td><td>Beyond upstream</td><td>Built-in automatic CRC generation &amp; strict/optional verification (<code>cpio 0.5.0</code> does not verify CRC automatically)</td></tr><tr><td><code>cpio</code> Portable ASCII ODC (<code>070707</code>) read &amp; write</td><td>Beyond upstream</td><td>Full 76-byte octal codec including 33-bit <code>mtime</code>/<code>filesize</code> (not in <code>cpio 0.5.0</code>)</td></tr><tr><td>Concatenated <code>cpio</code> initramfs streams (NUL padding skip)</td><td>Full</td><td><code>CpioIter.advance_concatenated</code> matches <code>cpio-rs</code> <code>finish_with_archive_padding</code></td></tr><tr><td>Zero-alloc streaming (<code>@budget(max_heap_allocs: 0)</code>)</td><td>Beyond upstream</td><td>Both <code>ar 0.9.0</code> and <code>cpio 0.5.0</code> allocate <code>Vec</code>/<code>String</code> per entry header</td></tr><tr><td>Filesystem helpers (<code>append_path</code>, <code>append_file</code>, <code>std::fs::Metadata</code>)</td><td>Out of scope</td><td>Pure <code>caps: []</code> core by design; host filesystem I/O belongs in caller layer</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li>Pure in-memory slice (<code>[u8]</code>) codec (<code>caps: []</code>): direct filesystem streaming (<code>File</code>, <code>Metadata</code>) is intentionally excluded so the crate remains freestanding <code>wasm32-unknown-unknown</code> compatible.</li><li>Legacy binary little/big-endian <code>cpio</code> (<code>070707</code> binary 26-byte header) and thin GNU <code>ar</code> archives (<code>!&lt;thin&gt;\n</code>) are not implemented in <code>v0.1.0</code>.</li><li><code>CpioEntryView</code> is 96 bytes (<code>@derive(Copy)</code> with all 15 metadata and slice fields directly accessible); <code>blood-lint.json</code> explicitly allows <code>large_copy_struct</code> for this view type.</li></ul>
+<h2 id="doc-verification">Verification<a class="heading-anchor" href="#doc-verification" aria-label="Link to section">#</a></h2>
+<div class="copy-block"><div class="copy-head"><span class="mono">sh</span><button type="button" class="copy-btn" data-copy="doc-code-5" aria-label="Copy sh snippet">Copy</button></div><pre><code id="doc-code-5"><span class="tok-kw">blood</span> <span class="tok-kw">check</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">lint</span>
+<span class="tok-kw">blood</span> <span class="tok-kw">test</span> --engine vm</code></pre></div>
+<p>All <strong>43 tests</strong> pass with <code>0</code> failures, <code>0</code> refusals, and <code>0</code> lint findings, including three <code>@budget(max_heap_allocs: 0)</code> proofs, three <code>std.Tape</code> round-trip property suites, and zero-trap fuzzing.</p>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>ar</code> 0.9.0 + <code>cpio</code> 0.5.0 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>16288180135146607302</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 148 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 144-ar-cpio-archive Benchmark Workload (Unix <code>ar</code> GNU + BSD + Linux <code>cpio</code> Newc + CRC Decode)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">0.177 ms/call</td><td class="num">0.196 ms/call</td><td><strong>Blood 1.11× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">1816 KiB</td><td class="num">2212 KiB</td><td>-18%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">161.2 KiB</td><td class="num">315.6 KiB</td><td>-49%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.1s</td><td class="num">4.1s</td><td>2.0× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">0.183 ms/call</td><td class="num">0.208 ms/call</td><td><strong>Blood 1.14× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">27.8 KiB / <strong>8.2 KiB</strong></td><td class="num">49.5 KiB / 20.5 KiB</td><td>-60% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">9.2 KiB / <strong>4.6 KiB</strong></td><td class="num">44.5 KiB / 20.3 KiB</td><td>-77% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=43 executed=43 passed=43 failed=0 skipped=0 refused=0</code> (0.75s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 1.11× faster natively</strong> (<code>0.177 ms</code> vs <code>0.196 ms</code>) and <strong>Blood is 1.14× faster in WASM32</strong> (-77% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -49% native ELF, and -18% Peak RSS.</p></blockquote>
+<h2 id="doc-license-credits">License &amp; Credits<a class="heading-anchor" href="#doc-license-credits" aria-label="Link to section">#</a></h2>
+<p>Licensed under the <strong>MIT License</strong> (see <a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/LICENSE" rel="noopener">LICENSE</a>). Independent clean-room Blood implementation referencing <code>mdsteele/rust-ar</code> (<code>ar 0.9.0</code>, MIT) and <code>jcreekmore/cpio-rs</code> (<code>cpio 0.5.0</code>, MIT) — see <a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/NOTICE.md" rel="noopener">NOTICE.md</a>.</p></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">7 Blood files, 3,764 LOC, 2 public functions, and 26 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 6 of 6 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="ar.blood pub fn scan_ar_symbols(data: [u8]) -&gt; arsymboliter fails pub const ar_global_header_len pub const ar_entry_header_len pub const ar_max_size pub const ar_max_mtime pub const ar_max_mode pub enum arvariant pub enum arsymboltablekind pub struct arentryview pub struct ariter pub struct arsymbolview pub struct arsymboliter pub struct arheader pub struct arbuilder pub struct gnuarbuilder"><summary><span class="mod-file">ar.blood</span><span class="mod-meta mod-hide-sm">1184 LOC</span><span class="mod-meta mod-hide-sm">14 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> AR_GLOBAL_HEADER_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> AR_ENTRY_HEADER_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> AR_MAX_SIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> AR_MAX_MTIME</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> AR_MAX_MODE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ArVariant</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ArSymbolTableKind</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArEntryView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArSymbolView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArSymbolIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArHeader</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> ArBuilder</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> GnuArBuilder</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> scan_ar_symbols(data: [<span class="tok-type">u8</span>]) -&gt; ArSymbolIter <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/ar.blood" rel="noopener">View ar.blood on GitHub</a></p></div></details><details class="module-row" data-search="cpio.blood pub fn cpio_checksum(data: [u8]) -&gt; u32 pub const cpio_newc_header_len pub const cpio_odc_header_len pub const cpio_odc_max_6oct pub const cpio_odc_max_11oct pub const cpio_mode_type_mask pub enum cpioformat pub enum cpiomodefiletype pub struct cpioentryview pub struct cpioiter pub struct cpioentrymeta pub struct cpiobuilder"><summary><span class="mod-file">cpio.blood</span><span class="mod-meta mod-hide-sm">952 LOC</span><span class="mod-meta mod-hide-sm">11 types</span><span class="mod-meta">1 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CPIO_NEWC_HEADER_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CPIO_ODC_HEADER_LEN</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CPIO_ODC_MAX_6OCT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CPIO_ODC_MAX_11OCT</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> CPIO_MODE_TYPE_MASK</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> CpioFormat</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> CpioModeFileType</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> CpioEntryView</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> CpioIter</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> CpioEntryMeta</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> CpioBuilder</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> cpio_checksum(data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">u32</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/cpio.blood" rel="noopener">View cpio.blood on GitHub</a></p></div></details><details class="module-row" data-search="error.blood  pub enum archiveerror"><summary><span class="mod-file">error.blood</span><span class="mod-meta mod-hide-sm">40 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> ArchiveError</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/error.blood" rel="noopener">View error.blood on GitHub</a></p></div></details><details class="module-row" data-search="ar_tests.blood test suite"><summary><span class="mod-file">ar_tests.blood</span><span class="mod-meta mod-hide-sm">563 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/ar_tests.blood" rel="noopener">View ar_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="cpio_tests.blood test suite"><summary><span class="mod-file">cpio_tests.blood</span><span class="mod-meta mod-hide-sm">563 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/cpio_tests.blood" rel="noopener">View cpio_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="property_tests.blood test suite"><summary><span class="mod-file">property_tests.blood</span><span class="mod-meta mod-hide-sm">462 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/ar-cpio-archive/blob/main/property_tests.blood" rel="noopener">View property_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>ar_cpio_archive</code> will be documented in this file.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Zero-allocation error taxonomy (<code>error.blood</code>):</strong></li><li><code>@derive(Copy, Eq, Show)</code> <code>ArchiveError</code> covering magic validation, truncated headers/entries, Unix <code>ar</code> `<code> </code>\n `<code> terminators, numeric fields, alignment padding, GNU </code>//<code> offsets, BSD </code>#1/&lt;len&gt;<code> bounds, symbol tables, </code>cpio<code> NUL-terminated names, CRC mismatches, missing </code>TRAILER!!!`, and writer bounds.</li><li><strong>Unix <code>ar</code> codec (<code>ar.blood</code>):</strong></li><li>Zero-allocation <code>@derive(Copy)</code> <code>ArIter</code> and <code>ArEntryView</code> supporting <strong>Common / Debian <code>.deb</code></strong>, <strong>GNU SVR4</strong> (<code>/</code> short names, <code>//</code> long-name table with <code>/\n</code>, <code>\n</code>, and MS <code>.lib</code> <code>\0</code> terminators, <code>-1</code> mtime, blank UID/GID, <code>0o</code> octal prefix), and <strong>BSD / Darwin</strong> (<code>#1/&lt;len&gt;</code> inline NUL-padded filenames and spaces).</li><li>Zero-allocation <code>@derive(Copy)</code> <code>ArSymbolIter</code>, <code>ArSymbolView</code>, and <code>scan_ar_symbols</code> covering GNU 32-bit (<code>/</code>), GNU 64-bit (<code>/SYM64/</code>), and BSD (<code>__.SYMDEF</code> / <code>__.SYMDEF SORTED</code>) symbol lookup tables.</li><li><code>ArHeader</code>, <code>ArBuilder</code> (auto Common/BSD and strict Common <code>.deb</code> modes), and <code>GnuArBuilder</code> (automatic deduplicated <code>//</code> string table for names <code>&gt; 15</code> bytes or containing spaces).</li><li><strong>Linux <code>cpio</code> codec (<code>cpio.blood</code>):</strong></li><li>Zero-allocation <code>@derive(Copy)</code> <code>CpioIter</code> and <code>CpioEntryView</code> supporting <strong>SVR4 Newc (<code>070701</code>)</strong>, <strong>SVR4 CRC (<code>070702</code>)</strong> with strict or optional 32-bit wrapping byte-sum checksum verification (<code>cpio_checksum</code>), and <strong>Portable ASCII ODC (<code>070707</code>)</strong> (76-byte octal header with 33-bit <code>mtime</code>/<code>filesize</code>).</li><li>Support for dracut-cpio multi-NUL name padding, <code>CpioModeFileType</code> (<code>S_IFMT</code> decoding/encoding), and concatenated initramfs streams (<code>CpioIter.advance_concatenated</code>).</li><li>Streaming <code>CpioBuilder</code> and <code>CpioEntryMeta</code> emitting Newc (<code>070701</code>), CRC (<code>070702</code> with automatic checksums), and ODC (<code>070707</code>) archives terminated with canonical <code>TRAILER!!!</code>.</li><li><strong>Verification suite (43 tests):</strong></li><li>21 tests in <code>ar_tests.blood</code>, 15 tests in <code>cpio_tests.blood</code>, and 7 tests in <code>property_tests.blood</code> including three <code>@budget(max_heap_allocs: 0)</code> proofs, three <code>std.Tape</code> round-trip property suites, and zero-trap fuzzing.</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Systems, Binaries &amp; Infra. Topics: ar, archive, blood, blood-lang, cpio, initramfs, linux, wasm32, zero-alloc, zero-unsafe.</p>
+        <div class="related-grid"><a class="pkg-card" href="../rpm-package/"><div class="pkg-card-top"><span class="pkg-name">rpm-package</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux RPM v3/v4 binary package codec: 96B Lead, Signature/Immutable headers, file/dep/changelog iterators, rpmvercmp EVR/NEVRA &amp; RpmWriter</p></a><a class="pkg-card" href="../netlink-wire/"><div class="pkg-card-top"><span class="pkg-name">netlink-wire</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux Kernel RFC 3549 Netlink &amp; NLA codec: multi-message framing, ExtAck, nested NLAs, Generic/rtnetlink headers &amp; SliceNetlinkWriter</p></a><a class="pkg-card" href="../ext4-image/"><div class="pkg-card-top"><span class="pkg-name">ext4-image</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux ext4 filesystem image codec: superblock, 64-bit BGDs/inodes, extent trees (depth 0-5), sparse/unwritten extents, CRC32C METADATA_CSUM &amp; Ext4ImageBuilder</p></a><a class="pkg-card" href="../squashfs/"><div class="pkg-card-top"><span class="pkg-name">squashfs</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Linux SquashFS v4.0 filesystem image codec: all 14 inode types, Gzip/Zlib &amp; zero-alloc uncompressed views, fragments, sparse holes &amp; SquashfsWriter</p></a><a class="pkg-card" href="../fstab-table/"><div class="pkg-card-top"><span class="pkg-name">fstab-table</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc Linux/Unix /etc/fstab (fstab(5)) codec: SIMD scanner, octal escapes, 11 FsSpec kinds, lossless editing, validator &amp; FstabWriter</p></a><a class="pkg-card" href="../resolv-conf/"><div class="pkg-card-top"><span class="pkg-name">resolv-conf</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">POSIX/Linux /etc/resolv.conf DNS resolver config codec: strict IPv4/IPv6+scope parsers, RFC 5952 formatter, all 18 glibc/OpenBSD options, writer &amp; zero-alloc stream</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../bcp47-langtag/"><span class="pager-dir">Previous package</span><span class="pager-name">bcp47-langtag</span></a><a class="next" href="../ply-mesh/"><span class="pager-dir">Next package</span><span class="pager-name">ply-mesh</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
